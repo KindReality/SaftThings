@@ -1,0 +1,115 @@
+using System.Runtime.InteropServices;
+using Forms = System.Windows.Forms;
+
+namespace PhotoBooth.Windows;
+
+// One shortcut owner, with a hidden top-level receiver in each application. No network/service.
+internal sealed class ConfigurationShortcut : Forms.NativeWindow, IDisposable
+{
+    private const int HotkeyId = 0x5343;
+    private readonly uint _enable = RegisterWindowMessage("HomeTechnologies.EnableConfiguration.v1");
+    private readonly uint _focus = RegisterWindowMessage("HomeTechnologies.FocusApplication.v1");
+    private readonly uint _close = RegisterWindowMessage("HomeTechnologies.CloseApplication.v1");
+    private readonly uint _standby = RegisterWindowMessage("HomeTechnologies.Standby.v1");
+    private const string StandbyProperty = "HomeTechnologies.Standby";
+    private readonly Action<bool>? _standbyReceived;
+    private readonly Func<bool> _configured;
+    private readonly Action<bool>? _stateReceived;
+    private readonly Action? _focusReceived;
+    private readonly Action? _closeReceived;
+    private readonly Forms.Timer _retry = new() { Interval = 1000 };
+    private bool _registered, _disposed;
+    internal bool OwnsShortcut => _registered && !_disposed;
+    public ConfigurationShortcut(string application, Func<bool> configured, Action<bool> received, Action focus, Action? close = null, Action<bool>? standby = null)
+    {
+        _configured = configured; _stateReceived = received; _focusReceived = focus; _closeReceived = close; _standbyReceived = standby;
+        CreateHandle(new Forms.CreateParams { Caption = "HomeTechnologies.Configuration." + application });
+        _retry.Tick += (_, _) => TryRegister();
+        TryRegister(); _retry.Start();
+    }
+    public void ToggleBoth() => SetBoth(!_configured());
+    public void SetBoth(bool enabled)
+    {
+        if (enabled && Grant("Experience") == 0) Grant("Controller");
+        PostMessage(new nint(0xffff), _enable, enabled ? 1 : 2, 0);
+    }
+    private static nint Grant(string application)
+    {
+        var target = FindWindow(null, "HomeTechnologies.Configuration." + application);
+        if (target != 0) { GetWindowThreadProcessId(target, out var pid); AllowSetForegroundWindow(pid); }
+        return target;
+    }
+    public bool SwitchTo(string application)
+    {
+        var target = Grant(application);
+        return target != 0 && PostMessage(target, _focus, 0, 0);
+    }
+    public void SetStandby(bool standby)
+    {
+        if (standby) SetProp(Handle, StandbyProperty, 1); else RemoveProp(Handle, StandbyProperty);
+        NotifyExperienceStandby(standby);
+    }
+    public static bool ControllerInStandby => GetProp(FindWindow(null, "HomeTechnologies.Configuration.Controller"), StandbyProperty) != 0;
+    public static void NotifyExperienceStandby(bool standby)
+    {
+        var target = FindWindow(null, "HomeTechnologies.Configuration.Experience");
+        if (target != 0) PostMessage(target, RegisterWindowMessage("HomeTechnologies.Standby.v1"), standby ? 1 : 0, 0);
+    }
+    public static bool RequestClose(string application)
+    {
+        var target = FindWindow(null, "HomeTechnologies.Configuration." + application);
+        return target != 0 && PostMessage(target, RegisterWindowMessage("HomeTechnologies.CloseApplication.v1"), 0, 0);
+    }
+    private void TryRegister() { if (!_disposed && !_registered) _registered = RegisterHotKey(Handle, HotkeyId, 0x4006, 0x43); }
+    public static bool ControllerRunning => FindWindow(null, "HomeTechnologies.Configuration.Controller") != 0;
+    public static bool ExperienceRunning => FindWindow(null, "HomeTechnologies.Configuration.Experience") != 0;
+    public static bool ControllerFocused
+    {
+        get
+        {
+            var controller = FindWindow(null, "HomeTechnologies.Configuration.Controller");
+            if (controller == 0) return false;
+            GetWindowThreadProcessId(controller, out var c);
+            GetWindowThreadProcessId(GetForegroundWindow(), out var f);
+            return c != 0 && c == f;
+        }
+    }
+    public static bool ApplicationFocused
+    {
+        get { GetWindowThreadProcessId(GetForegroundWindow(), out var pid); return pid == Environment.ProcessId; }
+    }
+    public static uint ForegroundProcessId { get { GetWindowThreadProcessId(GetForegroundWindow(),out var pid);return pid; } }
+    protected override void WndProc(ref Forms.Message m)
+    {
+        if (!_disposed && m.Msg == 0x312 && m.WParam == HotkeyId)
+        {
+            var chord=m.LParam.ToInt64();
+            if (_registered && (chord & 0xffff)==6 && ((chord>>16)&0xffff)==0x43) ToggleBoth();
+            return;
+        }
+        if (!_disposed && (uint)m.Msg == _enable) { _stateReceived?.Invoke(m.WParam != 2); return; }
+        if (!_disposed && (uint)m.Msg == _focus) { _focusReceived?.Invoke(); return; }
+        if (!_disposed && (uint)m.Msg == _close) { _closeReceived?.Invoke(); return; }
+        if (!_disposed && (uint)m.Msg == _standby) { _standbyReceived?.Invoke(m.WParam != 0); return; }
+        base.WndProc(ref m);
+    }
+    public void Dispose()
+    {
+        if (_disposed) return; _disposed = true;
+        _retry.Stop(); _retry.Dispose();
+        RemoveProp(Handle, StandbyProperty);
+        if (_registered) UnregisterHotKey(Handle, HotkeyId);
+        DestroyHandle();
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint RegisterWindowMessage(string name);
+    [DllImport("user32.dll")] private static extern bool RegisterHotKey(nint h, int id, uint modifiers, uint key);
+    [DllImport("user32.dll")] private static extern bool UnregisterHotKey(nint h, int id);
+    [DllImport("user32.dll")] private static extern bool PostMessage(nint h, uint msg, nint w, nint l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint FindWindow(string? c, string name);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint h, out uint process);
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(uint process);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool SetProp(nint window, string name, nint value);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint GetProp(nint window, string name);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint RemoveProp(nint window, string name);
+}

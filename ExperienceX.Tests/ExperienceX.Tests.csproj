@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
+    <PlatformTarget>x64</PlatformTarget>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Fixtures\CalibrationReferencePS.cso" />
+    <Compile Include="..\Shared.Tests\BuildUpdateChecks.cs" Link="BuildUpdateChecks.cs" />
+    <ProjectReference Include="../experiencex/ExperienceX.csproj" AdditionalProperties="CopyBuildOutputToOneDrive=false" />
+  </ItemGroup>
+</Project>

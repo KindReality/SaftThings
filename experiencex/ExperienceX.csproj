@@ -1,0 +1,64 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="NAudio" Version="2.2.1" />
+    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
+    <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
+    <PackageReference Include="Vortice.DirectComposition" Version="3.8.3" />
+    <PackageReference Include="Vortice.MediaFoundation" Version="3.8.3" />
+    <Compile Include="..\Shared\Telemetry.cs" Link="Diagnostics\Telemetry.cs" />
+    <Compile Include="..\Shared\MediaLibrary\*.cs" Link="MediaDistribution\Shared\%(Filename)%(Extension)" />
+    <Compile Include="..\Shared\Updates\*.cs" Link="Updates\%(Filename)%(Extension)" />
+    <None Include="..\Shared\Networking\NetworkAccess.ps1" Link="NetworkAccess.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\Shared\Updates\Stage-ApplicationUpdate.ps1" Link="Stage-ApplicationUpdate.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\Shared\Windows\StartMenuShortcut.ps1" Link="StartMenuShortcut.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Compile Include="..\Shared\Configuration\*.cs" Link="Configuration\Shared\%(Filename)%(Extension)" />
+    <Compile Include="..\Shared\Appearance\*.cs" Link="Appearance\%(Filename)%(Extension)" />
+    <Compile Include="..\Shared\Networking\*.cs" Link="Networking\Shared\%(Filename)%(Extension)" />
+    <Compile Include="..\Shared\Windows\*.cs" Link="Windows\Shared\%(Filename)%(Extension)" />
+    <Compile Include="..\Shared\Timing\*.cs" Link="Timing\%(Filename)%(Extension)" />
+  </ItemGroup>
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PlatformTarget>x64</PlatformTarget>
+    <AssemblyName>ExperienceX</AssemblyName>
+    <RootNamespace>ExperienceX</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <ApplicationIcon>..\Shared\Appearance\Application.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Update="appsettings.json" CopyToOutputDirectory="Never" CopyToPublishDirectory="Never" />
+    <None Update="Install-Experience.cmd;Install-Experience.ps1;Restart-Experience.cmd;Restart-Experience.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="Shaders\VideoVS.cso" />
+    <EmbeddedResource Include="..\Shared\Appearance\Application.ico" Link="Assets\Application.ico" LogicalName="ExperienceX.Assets.Application.ico" />
+    <EmbeddedResource Include="Shaders\VideoPS.cso" />
+    <EmbeddedResource Include="Shaders\CalibrationStaticPS.cso" />
+    <EmbeddedResource Include="Shaders\CalibrationPointPS.cso" />
+    <EmbeddedResource Include="Shaders\CalibrationCompositePS.cso" />
+    <EmbeddedResource Include="Shaders\MaskVS.cso" />
+    <EmbeddedResource Include="Shaders\MaskPS.cso" />
+    <EmbeddedResource Include="Shaders\PolygonVS.cso" />
+    <None Update="Media\**\*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="SeedExperienceXConfiguration" AfterTargets="CopyFilesToOutputDirectory">
+    <Copy SourceFiles="appsettings.json" DestinationFiles="$(TargetDir)appsettings.defaults.json" />
+  </Target>
+  <Target Name="UntrackLiveExperienceXConfiguration" BeforeTargets="_CleanGetCurrentAndPriorFileWrites;CoreClean" Condition="Exists('$(IntermediateOutputPath)$(CleanFile)')">
+    <!-- Older builds tracked appsettings.json as generated output. Never clean user calibration. -->
+    <ReadLinesFromFile File="$(IntermediateOutputPath)$(CleanFile)">
+      <Output TaskParameter="Lines" ItemName="_ExperienceXTrackedFiles" />
+    </ReadLinesFromFile>
+    <ItemGroup>
+      <_ExperienceXTrackedFiles Remove="@(_ExperienceXTrackedFiles)" Condition="'%(_ExperienceXTrackedFiles.Filename)%(_ExperienceXTrackedFiles.Extension)' == 'appsettings.json'" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(IntermediateOutputPath)$(CleanFile)" Lines="@(_ExperienceXTrackedFiles)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+  <Target Name="SeedPublishedExperienceXConfiguration" AfterTargets="Publish">
+    <Copy SourceFiles="appsettings.json" DestinationFiles="$(PublishDir)appsettings.defaults.json" />
+  </Target>
+</Project>
