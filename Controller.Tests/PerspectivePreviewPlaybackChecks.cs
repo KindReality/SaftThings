@@ -15,7 +15,7 @@ internal static class PerspectivePreviewPlaybackChecks
                 var preview=new PerspectivePreview();var window=new System.Windows.Window{Content=preview,Title="Local perspective preview test",Width=960,Height=620};
                 try
                 {
-                    var media=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Home Technologies","Controller","Media");
+                    var media=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SaftThings","Controller","Media");
                     string? failed=null;preview.Failed+=message=>failed=message;
                     window.Show();preview.Open(Path.Combine(media,"Eye.mp4"));
                     await Until(()=>preview.Duration>0&&preview.Position>.3,()=>failed,"Controller preview starts playing real local video",15000);

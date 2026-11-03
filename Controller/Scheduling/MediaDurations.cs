@@ -18,7 +18,7 @@ internal static class MediaDurations
     }
     internal static double? ReadMilliseconds(string relative)
     {
-        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Home Technologies", "Controller", "Media");
+        var root = PhotoBooth.Configuration.ApplicationPaths.Media("Controller");
         return ReadPathMilliseconds(MediaLibrary.Resolve(root, relative));
     }
     internal static double? ReadPathMilliseconds(string path)

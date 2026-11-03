@@ -10,7 +10,9 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\Shared.Tests\BuildUpdateChecks.cs" Link="BuildUpdateChecks.cs" />
-    <ProjectReference Include="..\Controller\Controller.csproj" AdditionalProperties="CopyBuildOutputToOneDrive=false" />
+    <Compile Include="..\Shared.Tests\DeploymentRootChecks.cs" Link="DeploymentRootChecks.cs" />
+    <Compile Include="..\Shared.Tests\ConfigurationReplicaChecks.cs" Link="ConfigurationReplicaChecks.cs" />
+    <ProjectReference Include="..\Controller\Controller.csproj" AdditionalProperties="CreatePreviewPackage=false" />
     <None Include="..\Controller\appsettings.json" Link="appsettings.defaults.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\Controller\appsettings.Development.json" Link="appsettings.environment.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

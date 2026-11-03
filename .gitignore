@@ -61,6 +61,7 @@ BenchmarkDotNet.Artifacts/
 project.lock.json
 project.fragment.lock.json
 artifacts/
+Prerequisites/
 
 # ASP.NET Scaffolding
 ScaffoldingReadMe.txt
@@ -398,6 +399,7 @@ FodyWeavers.xsd
 *.sln.iml
 
 .tools/
+artifacts/
 .codex-remote-attachments/
 
 # Media assets are supplied separately and never committed.

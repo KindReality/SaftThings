@@ -4,7 +4,7 @@ if (Get-Process Controller -ErrorAction SilentlyContinue) { throw 'Stop the real
 $fixture = Join-Path $PSScriptRoot ('restart-fixture-'+[Guid]::NewGuid().ToString('N'))
 $source = Join-Path $fixture "source & user's output"
 $tempRoot = Join-Path $fixture 'test temp'
-$cache = Join-Path $tempRoot 'Home Technologies\Controller\Application'
+$cache = Join-Path $tempRoot 'Programs\SaftThings\Controller'
 [void][IO.Directory]::CreateDirectory($source)
 [void][IO.Directory]::CreateDirectory($cache)
 try {

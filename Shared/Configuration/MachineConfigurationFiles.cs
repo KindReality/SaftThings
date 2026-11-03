@@ -5,18 +5,31 @@ namespace PhotoBooth.Configuration;
 
 public static class MachineConfigurationFiles
 {
-    public static string Resolve(string application, string? oneDriveRoot = null, string? hostname = null)
+    private static string DeploymentRoot(string? deploymentRoot = null)
     {
-        var root = oneDriveRoot ?? new[] { "OneDrive", "OneDriveConsumer", "OneDriveCommercial" }
-            .Select(Environment.GetEnvironmentVariable).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+        var root = deploymentRoot ?? Environment.GetEnvironmentVariable("SaftThings")
+            ?? Environment.GetEnvironmentVariable("SaftThings", EnvironmentVariableTarget.User)
+            ?? Environment.GetEnvironmentVariable("SaftThings", EnvironmentVariableTarget.Machine);
         if (string.IsNullOrWhiteSpace(root) || !Path.IsPathFullyQualified(root))
-            throw new InvalidOperationException("OneDrive is not configured. Set OneDrive, OneDriveConsumer or OneDriveCommercial to its local folder.");
+            throw new InvalidOperationException("Set the SaftThings environment variable to the absolute deployment folder containing Controller and Experience.");
+        return Path.GetFullPath(root);
+    }
+
+    public static string Resolve(string application, string? deploymentRoot = null, string? hostname = null)
+    {
+        var root = DeploymentRoot(deploymentRoot);
         var host = hostname ?? Environment.MachineName;
         foreach (var name in new[] { application, host })
             if (string.IsNullOrWhiteSpace(name) || name is "." or ".." || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
                 throw new ArgumentException("Application and computer names must be valid filename components.");
-        return Path.GetFullPath(Path.Combine(root, "Home Technologies", "Bin", application, $"appsettings.{host}.json"));
+        return Path.GetFullPath(Path.Combine(root, "Configuration", application, $"appsettings.{host}.json"));
     }
+
+    public static string ApplicationDirectory(string application) => Path.Combine(DeploymentRoot(), application);
+
+    public static string Local(string application) => Path.Combine(
+        ApplicationPaths.DataRoot(), "Configuration", application,
+        $"appsettings.{Environment.MachineName}.json");
 
     // Copy once; a new build/template must never reset this computer's working configuration.
     public static string? Initialize(string path, string templateDirectory, Action<string> validate)

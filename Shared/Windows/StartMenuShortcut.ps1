@@ -6,6 +6,14 @@ function New-SaftStartMenuShortcut(
     [string]$IconPath,
     [string]$ProgramsDirectory = [Environment]::GetFolderPath('Programs')
 ) {
+    $launcher = Join-Path $env:LOCALAPPDATA 'SaftThings\Launcher'
+    if (Test-Path -LiteralPath (Join-Path $launcher 'installation.json')) {
+        # The installed shortcut stays local even when a later restart is requested
+        # from the source share. This is required for offline sign-in/startup.
+        . (Join-Path $launcher 'Setup\Installation.ps1')
+        New-SaftLauncherLinks $launcher
+        return
+    }
     if ([string]::IsNullOrWhiteSpace($ProgramsDirectory)) { throw 'The current user Start Menu Programs folder is unavailable.' }
     $source = (Resolve-Path -LiteralPath $SourceDirectory).ProviderPath.TrimEnd('\')
     $command = Join-Path $source $RestartCommand
@@ -30,7 +38,7 @@ function New-SaftStartMenuShortcut(
             $shortcut.TargetPath = $target
             $shortcut.Arguments = $arguments
             $shortcut.WorkingDirectory = $source
-            $shortcut.Description = 'Refresh and start '+$ApplicationName+' from the current OneDrive build.'
+            $shortcut.Description = 'Refresh and start '+$ApplicationName+' from the SaftThings deployment folder.'
             $shortcut.WindowStyle = 7
             $shortcut.IconLocation = $icon
             $shortcut.Save()

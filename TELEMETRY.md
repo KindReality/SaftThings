@@ -6,7 +6,7 @@ Log filenames start with the PC hostname, for example `MY-PC-2026-10-07-1234-ab1
 
 Both apps write newline-delimited JSON locally. No Event Log, registry setup, external service, or additional package is required. The common implementation is in Shared/Telemetry.cs and is compiled into both applications.
 
-By default logs are under `logs/Camera` or `logs/Experience` relative to each executable, independent of the launch working directory. Set Directory to an absolute path to put both apps under one logs folder. That location must be writable. Files roll on UTC date changes and at 10 MiB; the newest 20 files per app are retained. Every run gets a new session ID and file, so separate app instances do not write to the same file.
+By default durable logs are under `%LOCALAPPDATA%\SaftThings\Logs\Controller` or `Logs\Experience`, independent of the executable and launch working directory. Relative log directories resolve beneath the local data root. Preview uses its separate Preview data root. Set Directory to an absolute path to put both apps under one logs folder. That location must be writable. Files roll on UTC date changes and at 10 MiB; the newest 20 files per app are retained. Every run gets a new session ID and file, so separate app instances do not write to the same file.
 
 ```json
 "Telemetry": {

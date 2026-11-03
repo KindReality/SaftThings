@@ -1,0 +1,40 @@
+# Install Saft Things
+
+## Primary
+
+Run `Setup-Primary.cmd` locally on the intended primary. When run from the repository, build first; setup uses artifacts\preview. A complete package obtained elsewhere also works. Setup verifies both applications, promotes them to `%PROGRAMDATA%\SaftThings\Deployment`, preserves shared configurations, and prepares `\\<PrimaryName>\SaftThings`. It then installs both applications using the same normal-user path as secondaries.
+
+The initial Windows administrator step creates/reuses the nonadministrator SaftKiosk share account, prepares share/NTFS access, firewall rules and local media sharing. Existing passwords are retained; new passwords require at least nine characters, with symbols optional. The publisher/folder owner retains full access. Clients read packages and can update Configuration; other permitted Windows accounts also work. Primary setup reuses the bundled offline .NET runtime or obtains and verifies it from Microsoft when absent. Secondary installation needs no Internet access.
+
+Rerunning primary setup can relocate an existing SaftThings share to the standard ProgramData location. Working configuration is retained, original data stays available for rollback, and share access entries are preserved. Failed share relocation attempts restore the previous share. Ordinary client installation never creates a software deployment share.
+
+## Secondary
+
+Run `\\<PrimaryName>\SaftThings\install.cmd` as the Windows user who will use the apps. The invocation path determines the primary. No account classification or OneDrive identity check is involved. An explicit -Root is available for controlled staging/repair.
+
+Windows must authenticate before opening the network installer. Use an account permitted on the primary and select Remember my credentials when offered. The installer's Saft Things share access prompt accepts a server-local account (`<PrimaryName>\username`) or Microsoft account (`MicrosoftAccount\your-email`; a bare email is expanded). Use the account password, not a Windows Hello PIN. The installer authenticates before automatically saving credentials in the current user's Windows Credential Manager. Working connections and saved credentials are reused across reboots. Each different Windows user authenticates once.
+
+Failures distinguish unreachable hosts, missing shares, authentication/permission problems and incomplete packages. Windows error 1219 means another account already has a connection to that server; setup does not forcibly disconnect other shares or replace saved credentials after failed authentication.
+
+Accept the Windows administrator prompt for initial machine preparation. Application installation, shortcuts and saved credentials belong to the original user; alternate administrator credentials do not need access to the network source.
+
+Open the installer from File Explorer or a standalone Windows terminal. Some packaged developer terminals redirect AppData into their private storage, which Windows file sharing cannot see. Setup checks the physical data-folder location and rejects that context before migrating data or changing shares.
+
+## Local operation
+
+Binaries run from `%LOCALAPPDATA%\Programs\SaftThings\Controller` and `Experience`. They monitor the shared source in the background and restart from verified local copies after updates. A complete package is verified before a working app is stopped. TEMP is used only for disposable staging. Durable verified packages allow offline startup and recovery if an executable cache is cleared.
+
+Local settings, media and logs use `%LOCALAPPDATA%\SaftThings`:
+
+- `Configuration\<App>\appsettings.<HOST>.json`
+- `Controller\Media` and `Experience\Media`
+- `Logs\Controller` and `Logs\Experience` (renderer diagnostics beneath Experience)
+- `Packages\<App>` and `Launcher`
+
+Shared settings remain under `\\<PrimaryName>\SaftThings\Configuration\<App>\appsettings.<HOST>.json`. Invalid/unavailable shared settings retain the local cache; true conflicts preserve a conflict copy. Only installation creates a missing shared configuration. Shared configuration, media and logs are never replaced by publishing a new package.
+
+Existing computers should rerun the shared installer once for the standard Windows folder layout. Migration preserves previous local data as rollback copies, copies settings/media to the new data root, and keeps historical diagnostics out of TEMP. Renamed application identities are discovered from previous runtime/package metadata. Existing data is not silently overwritten on conflicts. A previous media share is relocated only when it points at the recognized former application media folder; unrelated shares are preserved.
+
+Startup after Windows sign-in is manual. Start Menu shortcuts launch the local cached launcher, and a desktop Sound Control Panel shortcut is provided. Previous owned sign-in startup entries are backed up and removed. Installation starts the apps once. On success, File Explorer selects Controller so it can be pinned manually to Start and the taskbar.
+
+`install.cmd -Plan` and `Setup-Primary.cmd -Plan` report their choices without authentication prompts, elevation or installation. The repository's Build.cmd / Preview.cmd / Publish.cmd provide a separate development workflow described in BUILDING.md. Preview settings are process-local, isolated from installed state, and are not published as show configuration.

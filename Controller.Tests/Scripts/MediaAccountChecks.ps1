@@ -53,7 +53,7 @@ foreach ($case in @('new','existing','administrator')) {
 }
 
 # Compile the actual client credential code and inspect native layout; do not write credentials.
-$experience = [Management.Automation.Language.Parser]::ParseFile((Join-Path $workspace 'experiencex\Install-Experience.ps1'), [ref]$tokens, [ref]$parseErrors)
+$experience = [Management.Automation.Language.Parser]::ParseFile((Join-Path $workspace 'Experience\Install-Experience.ps1'), [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw 'Experience installer does not parse.' }
 $native = $experience.Find({ param($node) $node -is [Management.Automation.Language.StringConstantExpressionAst] -and $node.Value.Contains('public static class MediaCredentialStore') }, $true)
 if (!$native) { throw 'Credential implementation missing.' }

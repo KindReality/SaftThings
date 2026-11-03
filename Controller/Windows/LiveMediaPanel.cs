@@ -138,7 +138,7 @@ internal sealed class LiveMediaPanel : UserControl
         }
         try
         {
-            var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Home Technologies", "Controller", "Media");
+            var root = PhotoBooth.Configuration.ApplicationPaths.Media("Controller");
             var files = PhotoBooth.Media.MediaLibrary.Read(root).Where(entry => !entry.IsFolder).Select(entry=>entry.RelativePath)
                 .Where(f => LivePlayback.Videos.Contains(Path.GetExtension(f)) || LivePlayback.Audio.Contains(Path.GetExtension(f))).Order(StringComparer.OrdinalIgnoreCase).ToArray();
             var signatureFiles = string.Join('|', files);

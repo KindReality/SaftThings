@@ -5,11 +5,13 @@ using PhotoBooth.Diagnostics;
 
 namespace PhotoBooth.Updates;
 
-// Polling also handles OneDrive replacing files rather than raising normal write events.
+// Network polling and local recovery have independent workers: an OS-blocked UNC
+// read must not delay a renderer recovery or a user's restart request.
 public sealed class BuildUpdateMonitor : IAsyncDisposable
 {
     private readonly CancellationTokenSource _stop = new();
-    private readonly Task _worker;
+    private readonly SemaphoreSlim _manualSignal = new(0, 1), _restartGate = new(1, 1);
+    private readonly Task _worker, _manualWorker;
     private readonly string _application, _source, _runtime, _running;
     private readonly UpdateStability _stability = new(TimeSpan.FromSeconds(5));
     private string? _lastWarning;
@@ -20,21 +22,28 @@ public sealed class BuildUpdateMonitor : IAsyncDisposable
     private Task? _shutdownTask;
     public event Action<string>? ManualRestartFailed;
     public Func<bool> DeferAutomaticRestart { get; init; } = () => false;
-    public void RequestRestart(bool restartExperience = false) => Interlocked.Exchange(ref _manualRestartRequested, restartExperience ? 2 : 1);
+    public void RequestRestart(bool restartExperience = false)
+    {
+        lock (_shutdownGate)
+        {
+            if (_shutdownTask is not null) return;
+            Interlocked.Exchange(ref _manualRestartRequested, restartExperience ? 2 : 1);
+            try { _manualSignal.Release(); } catch (SemaphoreFullException) { }
+        }
+    }
 
     public BuildUpdateMonitor(string application, string sourceDirectory, string? runtimeDirectory = null)
     {
         _application = application;
         _source = Path.GetFullPath(sourceDirectory);
         _runtime = Path.GetFullPath(runtimeDirectory ?? AppContext.BaseDirectory);
-        _running = BuildUpdatePackage.BinaryFingerprint(_runtime, application);
+        _running = BuildUpdatePackage.Hash(Path.Combine(_runtime, BuildUpdatePackage.ManifestName));
         _watchBuild = !Path.TrimEndingDirectorySeparator(_source).Equals(Path.TrimEndingDirectorySeparator(_runtime), StringComparison.OrdinalIgnoreCase);
         if (!_watchBuild)
-        {
             Telemetry.Warning("BuildUpdateMonitoringDisabled", new { Reason = "Run the restart CMD to use a local application copy.", Source = _source });
-        }
         else Telemetry.Info("BuildUpdateMonitoringStarted", new { Source = _source, PollSeconds = 1, SettleSeconds = 5 });
         _worker = Task.Run(RunAsync);
+        _manualWorker = Task.Run(RunManualAsync);
     }
 
     private async Task RunAsync()
@@ -43,48 +52,17 @@ public sealed class BuildUpdateMonitor : IAsyncDisposable
         var retryAt = TimeSpan.Zero;
         while (!_stop.IsCancellationRequested)
         {
-            var manual = false;
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(1), _stop.Token).ConfigureAwait(false);
-                var restart = Interlocked.Exchange(ref _manualRestartRequested, 0);
-                manual = restart != 0;
-                if (!manual && DeferAutomaticRestart()) continue;
-                var restartExperience = manual && restart == 2 && _application == "Controller";
-                if (!manual && (!_watchBuild || clock.Elapsed < retryAt)) continue;
-                var candidate = BuildUpdatePackage.BinaryFingerprint(_source, _application);
-                if (!manual && candidate == _running) { _stability.Reset(); _lastWarning = null; continue; }
-                // Include the manifest in settling so a second build resets the wait.
+                if (DeferAutomaticRestart() || !_watchBuild || clock.Elapsed < retryAt) continue;
+                // Script-only changes are updates too. The manifest is published last.
                 var manifest = File.ReadAllText(Path.Combine(_source, BuildUpdatePackage.ManifestName));
-                if (!manual && !_stability.IsReady(candidate + manifest, clock.Elapsed)) continue;
+                var candidate = BuildUpdatePackage.Hash(Path.Combine(_source, BuildUpdatePackage.ManifestName));
+                if (candidate == _running) { _stability.Reset(); _lastWarning = null; continue; }
+                if (!_stability.IsReady(candidate + manifest, clock.Elapsed)) continue;
                 BuildUpdatePackage.Verify(_source, _application, manifest);
-                var scriptName = _application == "Controller" ? "Restart-Controller.ps1" : "Restart-Experience.ps1";
-                var script = Path.Combine(_runtime, scriptName);
-                if (!File.Exists(script)) throw new IOException("Local restart script is missing. Run the restart CMD manually.");
-                var start = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-                    "System32", "WindowsPowerShell", "v1.0", "powershell.exe"))
-                {
-                    UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = _runtime
-                };
-                foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
-                    "-SourceDirectory", _source, "-AutomaticUpdate" }) start.ArgumentList.Add(argument);
-                if (restartExperience) start.ArgumentList.Add("-RestartExperience");
-                Telemetry.Info(manual ? "ApplicationRestartRequested" : "BuildUpdateRestartRequested", new { Source = _source, Application = _application, RestartExperience = restartExperience, BinaryFingerprint = candidate });
-                using var process = Process.Start(start) ?? throw new IOException("Could not start the restart script.");
-                // Disposal cancels this wait when the script asks the current app to close.
-                // The external restart process continues through copy and relaunch.
-                try { await process.WaitForExitAsync(_stop.Token).ConfigureAwait(false); }
-                catch (OperationCanceledException) when (_stop.IsCancellationRequested)
-                {
-                    if (_cancelPendingRestart && !process.HasExited)
-                    {
-                        process.Kill(entireProcessTree: true);
-                        await process.WaitForExitAsync().ConfigureAwait(false);
-                    }
-                    throw;
-                }
-                Telemetry.Warning(manual ? "ApplicationRestartFailed" : "BuildUpdateRestartFailed", new { process.ExitCode, Log = Path.Combine(_runtime, "logs", "UpdateRestart.log") });
-                if (manual) ManualRestartFailed?.Invoke("The restart script exited before the application closed. Check UpdateRestart.log.");
+                await LaunchRestartAsync(manual: false, restartExperience: false, candidate).ConfigureAwait(false);
                 retryAt = clock.Elapsed + TimeSpan.FromSeconds(60);
                 _stability.Reset();
             }
@@ -92,14 +70,70 @@ public sealed class BuildUpdateMonitor : IAsyncDisposable
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or System.ComponentModel.Win32Exception)
             {
                 _stability.Reset();
-                if (manual) ManualRestartFailed?.Invoke(ex.Message);
                 if (_lastWarning != ex.Message)
                 {
                     _lastWarning = ex.Message;
-                    Telemetry.Warning(manual ? "ApplicationRestartDeferred" : "BuildUpdateDeferred", new { Source = _source, Reason = ex.Message });
+                    Telemetry.Warning("BuildUpdateDeferred", new { Source = _source, Reason = ex.Message });
                 }
             }
         }
+    }
+
+    private async Task RunManualAsync()
+    {
+        while (!_stop.IsCancellationRequested)
+        {
+            try
+            {
+                await _manualSignal.WaitAsync(_stop.Token).ConfigureAwait(false);
+                var restart = Interlocked.Exchange(ref _manualRestartRequested, 0);
+                if (restart == 0) continue;
+                var manifest = File.ReadAllText(Path.Combine(_runtime, BuildUpdatePackage.ManifestName));
+                BuildUpdatePackage.Verify(_runtime, _application, manifest);
+                await LaunchRestartAsync(manual: true, restartExperience: restart == 2 && _application == "Controller", _running).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (_stop.IsCancellationRequested) { break; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or System.ComponentModel.Win32Exception)
+            {
+                Telemetry.Warning("ApplicationRestartDeferred", new { Reason = ex.Message, UsingLocalCache = true });
+                ManualRestartFailed?.Invoke(ex.Message);
+            }
+        }
+    }
+
+    private async Task LaunchRestartAsync(bool manual, bool restartExperience, string candidate)
+    {
+        await _restartGate.WaitAsync(_stop.Token).ConfigureAwait(false);
+        try
+        {
+            _stop.Token.ThrowIfCancellationRequested();
+            var script = Path.Combine(_runtime, _application == "Controller" ? "Restart-Controller.ps1" : "Restart-Experience.ps1");
+            if (!File.Exists(script)) throw new IOException("Local restart script is missing. Run install.cmd to repair it.");
+            var start = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                "System32", "WindowsPowerShell", "v1.0", "powershell.exe"))
+            { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = _runtime };
+            foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+                "-SourceDirectory", _source, "-AutomaticUpdate" }) start.ArgumentList.Add(argument);
+            if (restartExperience) start.ArgumentList.Add("-RestartExperience");
+            if (manual) start.ArgumentList.Add("-UseCached");
+            Telemetry.Info(manual ? "ApplicationRestartRequested" : "BuildUpdateRestartRequested",
+                new { Source = _source, Application = _application, RestartExperience = restartExperience, UsingLocalCache = manual, PackageFingerprint = candidate });
+            using var process = Process.Start(start) ?? throw new IOException("Could not start the restart script.");
+            try { await process.WaitForExitAsync(_stop.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (_stop.IsCancellationRequested)
+            {
+                if (_cancelPendingRestart && !process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync().ConfigureAwait(false);
+                }
+                throw;
+            }
+            Telemetry.Warning(manual ? "ApplicationRestartFailed" : "BuildUpdateRestartFailed",
+                new { process.ExitCode, Log = Path.Combine(_runtime, "logs", "UpdateRestart.log") });
+            if (manual) ManualRestartFailed?.Invoke("The restart script exited before the application closed. Check UpdateRestart.log.");
+        }
+        finally { _restartGate.Release(); }
     }
 
     public ValueTask DisposeAsync() => StopAsync(cancelPendingRestart: false);
@@ -114,8 +148,11 @@ public sealed class BuildUpdateMonitor : IAsyncDisposable
     private async Task StopCoreAsync()
     {
         await _stop.CancelAsync().ConfigureAwait(false);
-        await _worker.ConfigureAwait(false);
-        _stop.Dispose();
+        var workers = Task.WhenAll(_worker, _manualWorker);
+        void ReleaseResources() { _stop.Dispose(); _manualSignal.Dispose(); _restartGate.Dispose(); }
+        if (await Task.WhenAny(workers, Task.Delay(TimeSpan.FromSeconds(2))).ConfigureAwait(false) == workers)
+        { try { await workers.ConfigureAwait(false); } finally { ReleaseResources(); } }
+        else _ = workers.ContinueWith(_ => ReleaseResources(), TaskScheduler.Default);
     }
 }
 
@@ -161,7 +198,7 @@ public static class BuildUpdatePackage
         }
         var script = application == "Controller" ? "Restart-Controller.ps1" : "Restart-Experience.ps1";
         foreach (var required in new[] { application + ".exe", application + ".dll", application + ".deps.json",
-            application + ".runtimeconfig.json", "appsettings.defaults.json", script, "Stage-ApplicationUpdate.ps1" })
+            application + ".runtimeconfig.json", "appsettings.defaults.json", script, "Stage-ApplicationUpdate.ps1", "DeploymentDirectory.ps1" })
             if (!names.Contains(required)) throw new IOException($"Build manifest is missing {required}.");
         if (application == "Controller" && !names.Contains("appsettings.environment.json"))
             throw new IOException("Build manifest is missing the Controller environment.");

@@ -15,7 +15,7 @@ try {
     $shell = New-Object -ComObject WScript.Shell
     foreach ($app in @(
         @{Project='Controller';Name='Controller';Exe='Controller.exe';Restart='Restart-Controller.cmd';Installer='Install-Controller.ps1'},
-        @{Project='experiencex';Name='Experience';Exe='ExperienceX.exe';Restart='Restart-Experience.cmd';Installer='Install-Experience.ps1'}
+        @{Project='Experience';Name='Experience';Exe='Experience.exe';Restart='Restart-Experience.cmd';Installer='Install-Experience.ps1'}
     )) {
         $command = Join-Path $source $app.Restart
         [IO.File]::WriteAllText($command, "@echo off`r`ncd >`"%~dp0invoked.txt`"`r`nexit /b 0`r`n", [Text.Encoding]::ASCII)

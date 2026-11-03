@@ -62,7 +62,7 @@ internal sealed class ExperienceProcessMonitor : IAsyncDisposable
     internal static bool IsRunning()
     {
         using var current = Process.GetCurrentProcess();
-        foreach (var process in Process.GetProcessesByName("ExperienceX"))
+        foreach (var process in Process.GetProcessesByName("Experience"))
             using (process)
             {
                 try { if (process.SessionId == current.SessionId && !process.HasExited) return true; }
@@ -76,7 +76,7 @@ internal sealed class ExperienceProcessMonitor : IAsyncDisposable
         // The hidden receiver works even when every presentation surface is transparent.
         var requested = PhotoBooth.Windows.ConfigurationShortcut.RequestClose("Experience");
         using var current = Process.GetCurrentProcess();
-        foreach (var process in Process.GetProcessesByName("ExperienceX"))
+        foreach (var process in Process.GetProcessesByName("Experience"))
             using (process)
             {
                 try
@@ -98,11 +98,18 @@ internal sealed class ExperienceProcessMonitor : IAsyncDisposable
 
     private static async Task StartAsync(string source, CancellationToken token)
     {
-        var script = Path.Combine(source, "Restart-Experience.ps1");
-        if (!File.Exists(script)) throw new FileNotFoundException("Experience restart script is missing from the OneDrive build folder.", script);
+        var runtime = PhotoBooth.Configuration.ApplicationPaths.Runtime("Experience");
+        var script = Path.Combine(runtime, "Restart-Experience.ps1");
+        if (!File.Exists(script))
+        {
+            runtime = PhotoBooth.Configuration.ApplicationPaths.Packages("Experience");
+            if (!File.Exists(Path.Combine(runtime, "build-manifest.sha256"))) runtime += ".previous";
+            script = Path.Combine(runtime, "Restart-Experience.ps1");
+        }
+        if (!File.Exists(script)) throw new FileNotFoundException("Experience local restart script is missing. Run install.cmd to repair the installation.", script);
         var start = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"))
-        { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = source };
-        foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-SourceDirectory", source, "-AutomaticUpdate", "-StartIfNotRunning" })
+        { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = runtime };
+        foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-UseCached", "-StartIfNotRunning" })
             start.ArgumentList.Add(argument);
         token.ThrowIfCancellationRequested();
         using var process = Process.Start(start) ?? throw new IOException("Could not start Experience's restart script.");

@@ -5,7 +5,7 @@ internal static class BuildUpdateChecks
 {
     public static async Task Run(string application)
     {
-        var project = application == "Controller" ? "Controller" : "experiencex";
+        var project = application == "Controller" ? "Controller" : "Experience";
         var package = Path.GetFullPath(Path.Combine(project, "bin", "Release", "net9.0-windows"));
         BuildUpdatePackage.Verify(package, application, File.ReadAllText(Path.Combine(package, BuildUpdatePackage.ManifestName)));
         var directory = Path.Combine(Path.GetTempPath(), "BuildUpdate-" + Guid.NewGuid().ToString("N"));
@@ -14,7 +14,7 @@ internal static class BuildUpdateChecks
         Directory.CreateDirectory(source); Directory.CreateDirectory(runtime);
         var restartName = application == "Controller" ? "Restart-Controller.ps1" : "Restart-Experience.ps1";
         var required = new[] { application + ".exe", application + ".dll", application + ".deps.json", application + ".runtimeconfig.json",
-            "appsettings.defaults.json", restartName, "Stage-ApplicationUpdate.ps1", "runtimes/win-x64/native/dependency.dll" }
+            "appsettings.defaults.json", restartName, "Stage-ApplicationUpdate.ps1", "DeploymentDirectory.ps1", "runtimes/win-x64/native/dependency.dll" }
             .Concat(application == "Controller" ? ["appsettings.environment.json"] : []).ToArray();
         try
         {
@@ -24,7 +24,7 @@ internal static class BuildUpdateChecks
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 await File.WriteAllTextAsync(path, "version-one");
             }
-            foreach (var name in new[] { application + ".exe", application + ".dll" }) File.Copy(Path.Combine(source, name), Path.Combine(runtime, name));
+            foreach (var name in required) { var target = Path.Combine(runtime, name); Directory.CreateDirectory(Path.GetDirectoryName(target)!); File.Copy(Path.Combine(source, name), target); }
             string Manifest() => string.Join('\n', required.Select(name => BuildUpdatePackage.Hash(Path.Combine(source, name)) + "|" + name));
             var manifestPath = Path.Combine(source, BuildUpdatePackage.ManifestName);
             await File.WriteAllTextAsync(manifestPath, Manifest());
@@ -52,9 +52,10 @@ internal static class BuildUpdateChecks
 
             // Run the real polling/launch path with a harmless script instead of stopping an app.
             await File.WriteAllTextAsync(Path.Combine(runtime, restartName),
-                "param([string]$SourceDirectory, [switch]$AutomaticUpdate)\n" +
+                "param([string]$SourceDirectory, [switch]$AutomaticUpdate, [switch]$UseCached)\n" +
                 "if (!$AutomaticUpdate) { exit 2 }\n" +
                 "[IO.File]::AppendAllText((Join-Path $PSScriptRoot 'restart-requested.txt'), $SourceDirectory + [Environment]::NewLine)\nexit 1\n");
+            await File.WriteAllTextAsync(Path.Combine(runtime, BuildUpdatePackage.ManifestName), string.Join('\n', required.Select(name => BuildUpdatePackage.Hash(Path.Combine(runtime, name)) + "|" + name)));
             await using (var monitor = new BuildUpdateMonitor(application, source, runtime))
             {
                 await File.WriteAllTextAsync(Path.Combine(source, "appsettings.TEST.json"), "user edit");
@@ -84,14 +85,15 @@ internal static class BuildUpdateChecks
                 await File.WriteAllTextAsync(dependency,"incomplete-sync");
                 monitor.RequestRestart(); await Task.Delay(1500);
                 lock(manualFailures) if(manualFailures.Count!=2) throw new Exception("Incomplete manual restart was not reported.");
-                if(File.ReadAllLines(marker).Length!=2) throw new Exception("Manual restart launched an incomplete package.");
+                if(File.ReadAllLines(marker).Length!=3) throw new Exception("Manual restart did not fall back to the complete local package.");
             }
             await File.WriteAllTextAsync(Path.Combine(source, "runtimes/win-x64/native/dependency.dll"), "version-two");
             await File.WriteAllTextAsync(manifestPath, Manifest());
             var pending = Path.Combine(runtime,"pending-restart.txt");
             await File.WriteAllTextAsync(Path.Combine(runtime,restartName),
-                "param([string]$SourceDirectory, [switch]$AutomaticUpdate)\n" +
+                "param([string]$SourceDirectory, [switch]$AutomaticUpdate, [switch]$UseCached)\n" +
                 "[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'pending-restart.txt'),[string]$PID)\nStart-Sleep -Seconds 60\n");
+            await File.WriteAllTextAsync(Path.Combine(runtime, BuildUpdatePackage.ManifestName), string.Join('\n', required.Select(name => BuildUpdatePackage.Hash(Path.Combine(runtime, name)) + "|" + name)));
             await using (var monitor = new BuildUpdateMonitor(application,source,runtime))
             {
                 monitor.RequestRestart();

@@ -24,7 +24,9 @@ internal static class Program
     {
         try
         {
-            if(args.SequenceEqual(["--standby"])) StandbyChecks.Run().GetAwaiter().GetResult();
+            if(args.SequenceEqual(["--configuration-replica"])) ConfigurationReplicaChecks.Run().GetAwaiter().GetResult();
+            else if(args.SequenceEqual(["--deployment-root"])) DeploymentRootChecks.Run();
+            else if(args.SequenceEqual(["--standby"])) StandbyChecks.Run().GetAwaiter().GetResult();
             else if(args.SequenceEqual(["--loop-announcements"])) LoopAnnouncementChecks.Run().GetAwaiter().GetResult();
             else if(args.SequenceEqual(["--role-catalog"])) RoleCatalogChecks.Run().GetAwaiter().GetResult();
             else if(args.SequenceEqual(["--video-speed"])) VideoSpeedChecks.Run().GetAwaiter().GetResult();
@@ -145,11 +147,11 @@ internal static class Program
             var template = Path.Combine(application, "appsettings.defaults.json"); File.WriteAllText(template, source);
             File.WriteAllText(Path.Combine(application, "appsettings.json"), "{\"DeviceName\":\"wrong-shared-profile\"}");
             var local = MachineConfigurationFiles.Resolve("Controller", directory, "ALPHA");
-            Check(local == Path.Combine(application, "appsettings.ALPHA.json"), "Hostname configuration is beside OneDrive defaults");
+            Check(local == Path.Combine(application, "appsettings.ALPHA.json"), "Hostname configuration is beside deployment defaults");
             Check(MachineConfigurationFiles.Resolve("Controller", directory).EndsWith($"appsettings.{Environment.MachineName}.json"), "Controller uses Windows hostname instead of device alias");
             var log = new ActivityLog();
             await using (var service = new ConfigurationService(local, Development, log, _ => Task.CompletedTask, application))
-                Check(service.Initial.Scenes.SequenceEqual(defaults.Scenes) && Guid.TryParse(service.Initial.ControllerId,out _) && service.Initial.DeviceName != "wrong-shared-profile", "First launch seeds shipped defaults and machine identity into the OneDrive hostname file");
+                Check(service.Initial.Scenes.SequenceEqual(defaults.Scenes) && Guid.TryParse(service.Initial.ControllerId,out _) && service.Initial.DeviceName != "wrong-shared-profile", "First launch seeds shipped defaults and machine identity into the deployment hostname file");
             var preservedMachineConfiguration = File.ReadAllText(local);
             Check(log.Snapshot().Any(entry => entry.Message.Contains("shipped defaults")), "First-run template source is logged");
             File.WriteAllText(template, "{\"DeviceName\":\"new-default\"}");

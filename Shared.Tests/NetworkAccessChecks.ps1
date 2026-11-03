@@ -19,7 +19,7 @@ function Get-NetFirewallAddressFilter {
     [CmdletBinding()] param([Parameter(ValueFromPipeline)]$Rule)
     process { [pscustomobject]@{RemoteAddress=$Rule.RemoteAddress} }
 }
-foreach ($application in @('Controller','ExperienceX')) {
+foreach ($application in @('Controller','Experience')) {
     $runtime='C:\fixture\'+$application+'.exe'
     $script:rules=@{}
     if (Test-SaftNetworkAccess $application $runtime) { throw 'Missing rules accepted.' }

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory = $true)][string]$SourceDirectory, [switch]$ValidateOnly, [switch]$AutomaticUpdate, [switch]$RestartExperience)
+param([switch]$UseCached, [string]$SourceDirectory, [switch]$ValidateOnly, [switch]$AutomaticUpdate, [switch]$RestartExperience)
 
 # Runs with inbox Windows PowerShell 5.1; PowerShell 7 is not required on the target PC.
 $ErrorActionPreference = 'Stop'
@@ -20,8 +20,20 @@ $ownsMutex = $false
 $stage = $null
 $updateLog = $null
 try {
+    $deploymentHelper = Join-Path $PSScriptRoot 'DeploymentDirectory.ps1'
+    if (!(Test-Path -LiteralPath $deploymentHelper)) { $deploymentHelper = Join-Path $PSScriptRoot '..\Shared\Configuration\DeploymentDirectory.ps1' }
+    . $deploymentHelper
+    $deploymentRoot = Initialize-SaftThingsEnvironment
+    if ([string]::IsNullOrWhiteSpace($SourceDirectory)) { $SourceDirectory = Join-Path $deploymentRoot 'Controller' }
+    if ($UseCached) { $SourceDirectory = Get-SaftRuntimeDirectory 'Controller' }
+    $restoreCache = $false
+    if ($UseCached -and !(Test-Path -LiteralPath (Join-Path $SourceDirectory 'build-manifest.sha256'))) {
+        . (Join-Path $PSScriptRoot 'Stage-ApplicationUpdate.ps1')
+        $SourceDirectory = Get-VerifiedApplicationCache 'Controller'
+        $restoreCache = $true
+    }
     if ($AutomaticUpdate) {
-        $logFolder = Join-Path $PSScriptRoot 'logs'
+        $logFolder = Get-SaftLogDirectory 'Controller'
         [void][IO.Directory]::CreateDirectory($logFolder)
         $updateLog = Join-Path $logFolder 'UpdateRestart.log'
         [IO.File]::AppendAllText($updateLog, ([DateTime]::UtcNow.ToString('o') + " Automatic update requested.`r`n"))
@@ -48,16 +60,16 @@ try {
     if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA) -or ![IO.Path]::IsPathRooted($env:LOCALAPPDATA)) { throw 'LOCALAPPDATA is unavailable.' }
     $localRoot = [IO.Path]::GetFullPath($env:LOCALAPPDATA).TrimEnd('\')
     if ($localRoot -eq [IO.Path]::GetPathRoot($localRoot).TrimEnd('\')) { throw 'LOCALAPPDATA cannot be a drive root.' }
-    $controllerRoot = [IO.Path]::GetFullPath((Join-Path $localRoot 'Home Technologies\Controller')).TrimEnd('\')
-    $destination = [IO.Path]::GetFullPath((Join-Path $controllerRoot 'Application')).TrimEnd('\')
+    $controllerRoot = Get-SaftProgramsRoot
+    $destination = Get-SaftRuntimeDirectory 'Controller'
     # Verify the exact application subtree before any recursive cleanup or copy.
     if (!$controllerRoot.StartsWith($localRoot+'\',[StringComparison]::OrdinalIgnoreCase) -or
-        [IO.Path]::GetDirectoryName($destination) -ine $controllerRoot -or [IO.Path]::GetFileName($destination) -ine 'Application') {
+        [IO.Path]::GetDirectoryName($destination) -ine $controllerRoot -or [IO.Path]::GetFileName($destination) -ine 'Controller') {
         throw 'Invalid Controller application folder.'
     }
-    if ($source -ieq $destination -or $source.StartsWith($destination+'\',[StringComparison]::OrdinalIgnoreCase) -or
-        $destination.StartsWith($source+'\',[StringComparison]::OrdinalIgnoreCase)) {
-        throw 'Source and runtime folders overlap. Run the CMD from the OneDrive/build output copy, not from the installed Application folder.'
+    if (!$UseCached -and ($source -ieq $destination -or $source.StartsWith($destination+'\',[StringComparison]::OrdinalIgnoreCase) -or
+        $destination.StartsWith($source+'\',[StringComparison]::OrdinalIgnoreCase))) {
+        throw 'Source and runtime folders overlap. Run the CMD from the deployment/build output copy, not from the installed Application folder.'
     }
     # Never refresh an application folder redirected by a junction or symlink.
     if (Test-Path -LiteralPath $destination) {
@@ -78,6 +90,11 @@ try {
         }
     }
 
+    if ($UseCached -or $ValidateOnly) {
+        . (Join-Path $PSScriptRoot 'Stage-ApplicationUpdate.ps1')
+        $cachedStage = New-VerifiedApplicationStage -Source $source -Application 'Controller'
+        Remove-Item -LiteralPath $cachedStage -Recurse -Force
+    }
     if ($ValidateOnly) { Write-Host 'Controller build and runtime are ready.'; exit 0 }
 
     $session = (Get-Process -Id $PID).SessionId
@@ -95,27 +112,38 @@ try {
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     if ($RestartExperience) {
         # Resolve before staging replaces $source. Validate Experience before stopping Controller.
-        $experienceSource = Join-Path ([IO.Path]::GetDirectoryName($source)) 'ExperienceX'
+        $experienceSource = if ($UseCached) {Get-SaftRuntimeDirectory 'Experience'} else {Join-Path ([IO.Path]::GetDirectoryName($source)) 'Experience'}
+        if ($UseCached -and !(Test-Path -LiteralPath (Join-Path $experienceSource 'build-manifest.sha256'))) {$experienceSource=Get-VerifiedApplicationCache 'Experience'}
         $experienceScript = Join-Path $experienceSource 'Restart-Experience.ps1'
-        if (!(Test-Path -LiteralPath $experienceScript -PathType Leaf)) { throw 'Experience restart script is missing from the sibling ExperienceX build folder. Wait for OneDrive sync.' }
+        if (!(Test-Path -LiteralPath $experienceScript -PathType Leaf)) { throw 'Experience restart script is missing from the sibling Experience build folder. Wait for the complete deployment package.' }
         Write-Host 'Checking the Experience build before restarting both applications...'
-        & $powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File $experienceScript -SourceDirectory $experienceSource -AutomaticUpdate -ValidateOnly
+        $experienceArguments=@('-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-File',$experienceScript,'-SourceDirectory',$experienceSource,'-AutomaticUpdate')
+        if ($UseCached) {$experienceArguments+='-UseCached'}
+        & $powershell @experienceArguments -ValidateOnly
         if ($LASTEXITCODE -ne 0) { throw 'Experience startup checks failed; both applications were left running.' }
     }
 
-    # Use the original OneDrive source, never the temporary automatic-update stage.
-    try {
+    # Use the configured deployment source, never the temporary automatic-update stage.
+    if (!$UseCached -and !(Test-SaftPreview)) { try {
         . (Join-Path $PSScriptRoot 'StartMenuShortcut.ps1')
         New-SaftStartMenuShortcut -SourceDirectory $source -ApplicationName 'Controller' -RestartCommand 'Restart-Controller.cmd' -IconPath (Join-Path $source 'Controller.exe')
-    } catch { Write-Warning ('Could not repair the Start Menu shortcut: '+$_.Exception.Message) }
+    } catch { Write-Warning ('Could not repair the Start Menu shortcut: '+$_.Exception.Message) } }
 
-    if ($AutomaticUpdate) {
+    if (!$UseCached -or $restoreCache) {
         . (Join-Path $PSScriptRoot 'Stage-ApplicationUpdate.ps1')
         $stage = New-VerifiedApplicationStage -Source $source -Application 'Controller'
         $source = $stage
-        [IO.File]::AppendAllText($updateLog, ([DateTime]::UtcNow.ToString('o') + " Update staged and verified; restarting.`r`n"))
+        Save-VerifiedApplicationCache -Stage $stage -Application 'Controller'
+        if ($updateLog) { [IO.File]::AppendAllText($updateLog, ([DateTime]::UtcNow.ToString('o') + " Update staged and verified; restarting.`r`n")) }
     }
 
+    $storageHelper=Join-Path $source 'Onboarding\Setup\StorageLayout.ps1'
+    if ((Test-Path -LiteralPath $storageHelper) -and !(Test-SaftPreview)) {
+        . (Join-Path $source 'Onboarding\Setup\ApplicationIdentity.ps1')
+        Repair-SaftExperienceIdentity -Root $deploymentRoot
+        . $storageHelper
+        Repair-SaftStorageLayout
+    }
     Write-Host 'Stopping the existing Controller instance...'
     # WM_CLOSE now hides Controller in the notification area. Request its actual exit.
     Add-Type -TypeDefinition @'
@@ -139,6 +167,7 @@ public static class SaftControllerLifetime {
         if (!$process.WaitForExit(5000)) { throw "Controller process $($process.Id) did not exit. Copy cancelled." }
     }
 
+    if (!$UseCached -or $restoreCache) {
     Write-Host "Refreshing $destination from $source..."
     [void][IO.Directory]::CreateDirectory($destination)
     foreach ($item in Get-ChildItem -LiteralPath $destination -Force) {
@@ -152,7 +181,7 @@ public static class SaftControllerLifetime {
         Remove-Item -LiteralPath $target -Recurse -Force
     }
     foreach ($item in Get-ChildItem -LiteralPath $source -Force) {
-        # Hostname configuration stays beside the OneDrive template; never deploy working files.
+        # Hostname configuration stays beside the deployment template; never deploy working files.
         if ($item.Name -in @('Media','Configuration','logs') -or $item.Name -ieq 'appsettings.json' -or
             ($item.Name -ilike 'appsettings.*' -and $item.Name -notin @('appsettings.defaults.json','appsettings.environment.json'))) { continue }
         Copy-Item -LiteralPath $item.FullName -Destination $destination -Recurse -Force
@@ -160,23 +189,30 @@ public static class SaftControllerLifetime {
 
     foreach ($name in @('Controller.exe','Controller.dll')) {
         if ((Get-FileSha256 -LiteralPath (Join-Path $source $name)) -ne
-            (Get-FileSha256 -LiteralPath (Join-Path $destination $name))) { throw "Copy verification failed for $name. Wait for OneDrive sync and retry." }
+            (Get-FileSha256 -LiteralPath (Join-Path $destination $name))) { throw "Copy verification failed for $name. Wait for the deployment package to finish syncing and retry." }
+    }
     }
     $experienceRestartFailed = $false
     if ($RestartExperience) {
         # Controller (including its watchdog) is stopped; restart Experience before relaunching it.
         Write-Host 'Restarting Experience...'
-        & $powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File $experienceScript -SourceDirectory $experienceSource -AutomaticUpdate
+        & $powershell @experienceArguments
         $experienceRestartFailed = $LASTEXITCODE -ne 0
         if ($experienceRestartFailed) { Write-Warning 'Experience restart failed. Controller will still be relaunched; see Experience logs/UpdateRestart.log.' }
+    }
+    $onboardingHelper = Join-Path $destination 'Onboarding\Setup\Installation.ps1'
+    if (Test-Path -LiteralPath $onboardingHelper) {
+        . $onboardingHelper
+        try { Update-SaftLocalLauncher $destination }
+        catch { Write-Warning ('Could not refresh the optional launcher files; continuing application startup: '+$_.Exception.Message) }
     }
     $executable = Join-Path $destination 'Controller.exe'
     Write-Host "Starting $executable..."
     $application = Start-Process -FilePath $executable -WorkingDirectory $destination -WindowStyle Normal -PassThru
     if ($application.WaitForExit(1500)) {
-        throw "Controller exited during startup (exit code $($application.ExitCode)). Check $destination\logs\Controller and the installed .NET Desktop Runtime."
+        throw "Controller exited during startup (exit code $($application.ExitCode)). Check $(Get-SaftLogDirectory 'Controller') and the installed .NET Desktop Runtime."
     }
-    Write-Host "Controller is running from $destination (PID $($application.Id)). OneDrive files are free for updates."
+    Write-Host "Controller is running from $destination (PID $($application.Id)). Deployment files remain free for updates."
     if ($updateLog) { [IO.File]::AppendAllText($updateLog, ([DateTime]::UtcNow.ToString('o') + " Started Controller PID $($application.Id).`r`n")) }
     if ($experienceRestartFailed) { throw 'Controller is running again, but Experience restart failed. Check Experience logs/UpdateRestart.log.' }
     exit 0

@@ -85,7 +85,7 @@ names or IDs block routing on both conflicting ports until the conflict clears.
 ## Compile and upload
 
 Controller builds also ship these source files under
-`%OneDrive%\Home Technologies\Bin\Controller\Microcontroller\ArduinoMega`.
+`%SaftThings%\Controller\Microcontroller\ArduinoMega`.
 The sketch still requires a separate upload on the computer attached to the Mega;
 restarting Controller does not upload or change board firmware.
 

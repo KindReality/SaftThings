@@ -127,7 +127,7 @@ internal sealed class ShowEditorPage : UserControl
     }
     private string[] Media()
     {
-        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Home Technologies", "Controller", "Media");
+        var root = PhotoBooth.Configuration.ApplicationPaths.Media("Controller");
         var local = Directory.Exists(root) ? PhotoBooth.Media.MediaLibrary.Read(root).Where(e => !e.IsFolder).Select(e => e.RelativePath) : [];
         return local.Concat(_host.Experiences.Snapshot().SelectMany(p => p.Inventory.VideoFiles.Concat(p.Inventory.AudioFiles))).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray();
     }

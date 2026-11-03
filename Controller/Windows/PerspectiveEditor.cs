@@ -69,7 +69,7 @@ internal sealed class PerspectiveEditor : Form
     }
     private void RefreshMedia()
     {
-        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Home Technologies", "Controller", "Media");
+        var root = PhotoBooth.Configuration.ApplicationPaths.Media("Controller");
         Directory.CreateDirectory(root);
         var extensions = new HashSet<string>([".mp4", ".mpg", ".mpeg", ".avi", ".mov", ".mkv", ".wmv", ".png", ".jpg", ".jpeg", ".bmp", ".gif"], StringComparer.OrdinalIgnoreCase);
         foreach (var relative in PhotoBooth.Media.MediaLibrary.Read(root).Where(entry=>!entry.IsFolder&&extensions.Contains(Path.GetExtension(entry.RelativePath))).Select(entry=>entry.RelativePath).Order(StringComparer.OrdinalIgnoreCase))

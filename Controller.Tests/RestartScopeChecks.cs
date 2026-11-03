@@ -16,7 +16,7 @@ internal static class RestartScopeChecks
                 [IO.File]::WriteAllText((Join-Path $SourceDirectory 'observed.json'), (@{Automatic=[bool]$AutomaticUpdate;Both=[bool]$RestartExperience} | ConvertTo-Json))
                 exit 1
                 """;
-            foreach (var name in new[] { "Controller.exe", "Controller.dll", "Controller.deps.json", "Controller.runtimeconfig.json", "appsettings.defaults.json", "appsettings.environment.json", "Stage-ApplicationUpdate.ps1", "Restart-Controller.ps1" })
+            foreach (var name in new[] { "Controller.exe", "Controller.dll", "Controller.deps.json", "Controller.runtimeconfig.json", "appsettings.defaults.json", "appsettings.environment.json", "Stage-ApplicationUpdate.ps1", "DeploymentDirectory.ps1", "Restart-Controller.ps1" })
             {
                 File.WriteAllText(Path.Combine(source, name), name == "Restart-Controller.ps1" ? script : "fixture");
                 File.Copy(Path.Combine(source, name), Path.Combine(runtime, name));

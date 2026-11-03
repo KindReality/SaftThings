@@ -31,8 +31,10 @@ internal static class Program
         {
             try
             {
-                path = PhotoBooth.Configuration.MachineConfigurationFiles.Resolve("Controller");
-                templateDirectory = Path.GetDirectoryName(path);
+                // Validate the source setting without accessing the network during UI startup.
+                _ = PhotoBooth.Configuration.MachineConfigurationFiles.Resolve("Controller");
+                path = PhotoBooth.Configuration.MachineConfigurationFiles.Local("Controller");
+                templateDirectory = AppContext.BaseDirectory;
             }
             catch (Exception ex)
             {

@@ -1,10 +1,10 @@
 # Offline UDP broadcast protocol
 
-Camera, ExperienceX, and Controller share `Shared/Networking`. All peers use IPv4 UDP **54242 for events** and **54243 for commands** by default, inspired by Hitchhiker's Guide's 42. Send one UTF-8 JSON object per broadcast datagram, up to 1200 bytes. Control messages use no TCP, broker, authentication or playback acknowledgements. Controller discovery has a UDP event response; media transfer uses Windows SMB. Receipt is best effort; a successful send is not proof of execution. The original Experience application still uses its previous protocol and port 21324.
+Camera, Experience, and Controller share `Shared/Networking`. All peers use IPv4 UDP **54242 for events** and **54243 for commands** by default, inspired by Hitchhiker's Guide's 42. Send one UTF-8 JSON object per broadcast datagram, up to 1200 bytes. Control messages use no TCP, broker, authentication or playback acknowledgements. Controller discovery has a UDP event response; media transfer uses Windows SMB. Receipt is best effort; a successful send is not proof of execution. The original Experience application still uses its previous protocol and port 21324.
 
 ## Identity and routing
 
-`DeviceName` is a user-managed machine alias. Missing, null or whitespace uses the hostname without writing a machine-specific name into distributed defaults. Matching ignores case and surrounding whitespace. Assign unique names to separate computers. Display and audio aliases select outputs inside that computer and are independent of device names. Camera and ExperienceX can share a computer's identity and UDP ports; both receive broadcast messages, and only ExperienceX executes audio/video commands. Camera observes/logs events without adding coordinator rules.
+`DeviceName` is a user-managed machine alias. Missing, null or whitespace uses the hostname without writing a machine-specific name into distributed defaults. Matching ignores case and surrounding whitespace. Assign unique names to separate computers. Display and audio aliases select outputs inside that computer and are independent of device names. Camera and Experience can share a computer's identity and UDP ports; both receive broadcast messages, and only Experience executes audio/video commands. Camera observes/logs events without adding coordinator rules.
 
 Controller remains an ordinary peer. It subscribes to events and creates explicit storyboard commands/events without becoming a required transport hub. Other peers do not automatically forward UDP messages. Controller also bridges events from registered USB serial devices to UDP, preserving each original event identity. It discovers USB devices through versioned serial announcements; named network commands targeting an attached board are bridged to that board when the command is advertised. Network wildcard commands are not forwarded to attached serial hardware. See [the serial discovery protocol](microcontroller/Arduino%20mega/README.md).
 
@@ -32,11 +32,11 @@ Video/audio playback also accepts a comma-separated `roles` target instead of di
 
 Role targets are evaluated in order, left to right. The first matching positive rule includes an output, and the first matching `^name` rule excludes it. `*` matches everyone, including outputs without roles; unmatched outputs are unselected. `"roles":"^subwoofer,*"` excludes subwoofers then includes the rest, while `"roles":"*,^subwoofer"` includes everyone. `"roles":"Front,^subwoofer,*"` includes Front outputs first, even if also subwoofers, then rejects other subwoofers and includes the rest. `^*` denies any output reaching it. Operators are target syntax, not assignable roles, and preserve device/media-type filtering. Controller preserves negative-rule order relative to the chosen positive rule in random role mode and uses the same first-match logic for random endpoint eligibility.
 
-Controller and ExperienceX JSON logs include a root `Context` object on entries with a known request ID: source/target, experience, media filename (`Value`), scene, playlist, item and correlation ID. ExperienceX adds the resolved local `Path` once media is found, so playback confirmation, fade, completion and failure entries remain traceable without looking up a separate receive entry. Telemetry retains context for the most recent 4096 requests with bounded memory. The root `RequestId` identifies the same command in both applications.
+Controller and Experience JSON logs include a root `Context` object on entries with a known request ID: source/target, experience, media filename (`Value`), scene, playlist, item and correlation ID. Experience adds the resolved local `Path` once media is found, so playback confirmation, fade, completion and failure entries remain traceable without looking up a separate receive entry. Telemetry retains context for the most recent 4096 requests with bounded memory. The root `RequestId` identifies the same command in both applications.
 
 ## Reliability and boundaries
 
-Camera and ExperienceX senders repeat a packet three times, 75 ms apart by default; Controller defaults to one best-effort attempt. Receivers suppress matching logical source + request ID for `RequestDeduplicationSeconds` (60 by default), regardless of sender IP or ephemeral port. Source names are compared without case. The bounded cache holds 4096 entries and resets on restart, so suppression is not an exactly-once guarantee. Unavailable media/outputs are not queued; a deliberate new attempt needs a new ID. Ignored targets log at Debug; duplicate suppression logs at Information; accepted messages, invalid input, expired requests and send failures have separate telemetry.
+Camera and Experience senders repeat a packet three times, 75 ms apart by default; Controller defaults to one best-effort attempt. Receivers suppress matching logical source + request ID for `RequestDeduplicationSeconds` (60 by default), regardless of sender IP or ephemeral port. Source names are compared without case. The bounded cache holds 4096 entries and resets on restart, so suppression is not an exactly-once guarantee. Unavailable media/outputs are not queued; a deliberate new attempt needs a new ID. Ignored targets log at Debug; duplicate suppression logs at Information; accepted messages, invalid input, expired requests and send failures have separate telemetry.
 
 `processingTimeoutSeconds` defaults to ten seconds and bounds the delay from local receipt to dispatch using a monotonic clock. It prevents commands sitting in a busy application's dispatcher queue from executing much later, without requiring synchronized clocks on the offline LAN. It cannot measure how long a packet spent before reaching the application. Send attempts are also time limited. An optional `expiresAt` ISO 8601 timestamp with an offset provides an absolute deadline for clients whose clocks are aligned; our default senders omit it. `hopCount` defaults to zero and must be 0–8. Controller preserves event ancestry and increments this count when creating derived storyboard messages, rather than automatically reflecting UDP packets.
 
@@ -60,7 +60,7 @@ The size cap avoids large control packets; use virtual audio group aliases when 
 
 The default broadcast address and empty interface broadcast on every active IPv4 subnet. On PCs with Ethernet and Wi-Fi, optionally set `UdpInterfaceAddress` to the dedicated LAN's local IPv4 address and `UdpBroadcastAddress` to that subnet's broadcast address (for example 192.168.1.255 with a 255.255.255.0 mask). All peers use the same two destination ports: UDP 54242 for events and UDP 54243 for commands. Receivers reject messages sent to the wrong port. Multiple cooperating local listeners use socket address reuse for broadcast delivery; do not depend on unicast delivery reaching every process sharing the port.
 
-ExperienceX adds missing settings to the existing per-user configuration and applies alias/port changes live. Camera reloads its networking settings from its appsettings.json every second and before sending, retaining the last valid configuration on an invalid edit. Camera's `ExperienceDeviceName` selects the destination alias; blank targets the local hostname. Set it to the remote ExperienceX device's effective name for remote playback, or explicitly `*` for every receiver. `ExperienceIpAddress` is no longer used; the former shared `UdpPort`/`ExperienceUdpPort` settings are replaced by `UdpEventsPort` and `UdpCommandsPort`. Existing ExperienceX configuration migrates automatically.
+Experience adds missing settings to the existing per-user configuration and applies alias/port changes live. Camera reloads its networking settings from its appsettings.json every second and before sending, retaining the last valid configuration on an invalid edit. Camera's `ExperienceDeviceName` selects the destination alias; blank targets the local hostname. Set it to the remote Experience device's effective name for remote playback, or explicitly `*` for every receiver. `ExperienceIpAddress` is no longer used; the former shared `UdpPort`/`ExperienceUdpPort` settings are replaced by `UdpEventsPort` and `UdpCommandsPort`. Existing Experience configuration migrates automatically.
 
 Retries are bounded to 1–5 attempts, delays to 20–1000 ms and lifetimes to 300 seconds. Duplicate retention must cover the request lifetime and be at most 3600 seconds. Avoid duplicate aliases: Controller discovery does not resolve device-name collisions.
 
@@ -92,11 +92,11 @@ Controller sends a playlist's looping video command at its scheduled step, then 
 
 Experience ignores an unchanged request for an already-playing loop without restarting, fading or replacing its playback owner/request ID; `VideoLoopAlreadyPlaying` records this against the incoming command ID. Deliberately changed mute/speed settings still apply without reopening the video. Higher-priority playback continues to block low-priority loop commands with the existing conflict event and remembered-background behavior. A late-starting or restarted Experience can therefore start from a later announcement. Delivery remains best effort, and missing media/outputs can be retried by a later announcement. `VideoLoopCommandReannounced` logs resends; Controller health includes the retained loop target count.
 
-Video commands optionally set `loop:true`; ExperienceX repeats locally, fading in once. Cancelling a Controller scene terminates only its unsent commands. It sends no automatic stop for looping or one-shot video/audio. Experience handles replacement per screen using existing priority rules. Explicit `experience:"video", command:"stop", playbackRequestId:"original-play-id"` remains supported: it matches source plus original playback ID, fades out, and ignores newer replacements. No playback acknowledgements are introduced.
+Video commands optionally set `loop:true`; Experience repeats locally, fading in once. Cancelling a Controller scene terminates only its unsent commands. It sends no automatic stop for looping or one-shot video/audio. Experience handles replacement per screen using existing priority rules. Explicit `experience:"video", command:"stop", playbackRequestId:"original-play-id"` remains supported: it matches source plus original playback ID, fades out, and ignores newer replacements. No playback acknowledgements are introduced.
 
 ## Controller discovery and media
 
-ExperienceX broadcasts a normal command envelope at startup:
+Experience broadcasts a normal command envelope at startup:
 
 ```json
 {"type":"command","device":"*","source":"projection-pc","requestId":"discovery-id","command":"discover","service":"controller"}
@@ -113,20 +113,20 @@ The hostname is the actual Windows hostname, independent of `source` aliases. Cl
 ## Command-line examples
 
 ```powershell
-./experiencex/Send-Experience.ps1 -Device projection-pc -Value ping.mp4 -Screen Projector/screen1 -Mute
-./experiencex/Send-Experience.ps1 -Device projection-pc -Experience audio -Value sound.mp3 -AudioDevice Room -Volume 60
-./experiencex/Send-Event.ps1 -Source entrance-sensor -Input front-door -Event proximity.enter -Data @{distanceCm=30}
+./Experience/Send-Experience.ps1 -Device projection-pc -Value ping.mp4 -Screen Projector/screen1 -Mute
+./Experience/Send-Experience.ps1 -Device projection-pc -Experience audio -Value sound.mp3 -AudioDevice Room -Volume 60
+./Experience/Send-Event.ps1 -Source entrance-sensor -Input front-door -Event proximity.enter -Data @{distanceCm=30}
 ```
 
 Existing clients must add device/source/requestId to their old playback bodies. There is deliberately no fallback that treats an untargeted legacy message as a command to every device.
 
 When `UdpBroadcastAddress` is `255.255.255.255` and `UdpInterfaceAddress` is empty, senders bind each active IPv4 adapter and send to its subnet broadcast address. This includes LANs without a gateway and avoids a virtual adapter capturing all requests. Every adapter/retry uses the same request ID, so receivers execute once. Set `UdpInterfaceAddress` to restrict the sender to one local adapter; an explicit subnet broadcast destination is retained. Logs include the actual source interface and destination. A failure on one adapter is logged and does not prevent sending through the others. If every send fails, the request reports an error.
 
-Run `dotnet run --project ExperienceX.Tests/ExperienceX.Tests.csproj -- --network` for focused broadcast and receive checks. These validate adapter selection with virtual and physical subnets, explicit overrides, real local UDP reception, and duplicate suppression. Local reception does not prove another PC permits inbound traffic; the receiving app needs an inbound UDP firewall allowance on the active network profile.
+Run `dotnet run --project Experience.Tests/Experience.Tests.csproj -- --network` for focused broadcast and receive checks. These validate adapter selection with virtual and physical subnets, explicit overrides, real local UDP reception, and duplicate suppression. Local reception does not prove another PC permits inbound traffic; the receiving app needs an inbound UDP firewall allowance on the active network profile.
 
 ## Controller event chains
 
-ExperienceX broadcasts `playback.priorityRejected` when an otherwise eligible
+Experience broadcasts `playback.priorityRejected` when an otherwise eligible
 video request cannot take an output because a higher priority owns it. The event
 uses `input: "playback"` and includes the media value, display/screen, requested
 and blocking priority, original `commandSource`/`commandRequestId`, and the

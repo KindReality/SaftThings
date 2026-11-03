@@ -163,7 +163,7 @@ internal sealed class ControllerPeers(Func<ControllerOptions> options, ActivityL
                         peer.CredentialsReady = true;
                     }
                 }
-                var destination = mediaDirectory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Home Technologies", "Controller", "Media");
+                var destination = mediaDirectory ?? PhotoBooth.Configuration.ApplicationPaths.Media("Controller");
                 var complete = await _media.SynchronizeAsync(hostname, sharePath?.Invoke(hostname) ?? ControllerDiscovery.MediaShare(hostname), destination, _stop.Token, inventory);
                 if (!complete) throw new IOException("Some peer media files could not be copied; they will be retried.");
                 lock (_gate)

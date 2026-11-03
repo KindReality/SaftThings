@@ -1,62 +1,54 @@
 <Project>
-  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'ExperienceX' or '$(MSBuildProjectName)' == 'Controller'">
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'Experience' or '$(MSBuildProjectName)' == 'Controller'">
     <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
     <Copyright>Copyright (C) 2026 Michael Saft</Copyright>
   </PropertyGroup>
-  <ItemGroup Condition="'$(MSBuildProjectName)' == 'ExperienceX' or '$(MSBuildProjectName)' == 'Controller'">
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Experience' or '$(MSBuildProjectName)' == 'Controller'">
     <None Include="$(MSBuildThisFileDirectory)LICENSE" Link="LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(MSBuildThisFileDirectory)README.md" Link="LICENSE-NOTICE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)install.cmd;$(MSBuildThisFileDirectory)Setup-Primary.cmd;$(MSBuildThisFileDirectory)Install-SaftThings.ps1" Link="Onboarding\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)ONBOARDING.txt;$(MSBuildThisFileDirectory)INSTALLATION.md" Link="Onboarding\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)Setup\*.ps1" Link="Onboarding\Setup\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)Shared\Networking\NetworkAccess.ps1" Link="Onboarding\Setup\NetworkAccess.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)Shared\Updates\Stage-ApplicationUpdate.ps1" Link="Onboarding\Setup\Stage-ApplicationUpdate.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)Shared\Configuration\DeploymentDirectory.ps1" Link="Onboarding\Setup\DeploymentDirectory.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)Shared\Appearance\Application.ico" Link="Onboarding\Setup\Application.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <PropertyGroup>
-    <!-- Environment variables are exposed as MSBuild properties. -->
-    <PhotoBoothOneDriveRoot Condition="'$(PhotoBoothOneDriveRoot)' == ''">$(OneDrive)</PhotoBoothOneDriveRoot>
-    <PhotoBoothOneDriveRoot Condition="'$(PhotoBoothOneDriveRoot)' == ''">$(OneDriveConsumer)</PhotoBoothOneDriveRoot>
-    <PhotoBoothOneDriveRoot Condition="'$(PhotoBoothOneDriveRoot)' == ''">$(OneDriveCommercial)</PhotoBoothOneDriveRoot>
-    <PhotoBoothBinRoot Condition="'$(PhotoBoothBinRoot)' == '' and '$(PhotoBoothOneDriveRoot)' != ''">$(PhotoBoothOneDriveRoot)\Home Technologies\Bin</PhotoBoothBinRoot>
-    <CopyBuildOutputToOneDrive Condition="'$(CopyBuildOutputToOneDrive)' == ''">false</CopyBuildOutputToOneDrive>
+    <SaftThingsPreviewRoot Condition="'$(SaftThingsPreviewRoot)' == ''">$(MSBuildThisFileDirectory)artifacts\preview</SaftThingsPreviewRoot>
+    <CreatePreviewPackage Condition="'$(CreatePreviewPackage)' == ''">true</CreatePreviewPackage>
   </PropertyGroup>
 
-  <Target Name="GeneratePhotoBoothUpdateManifest" AfterTargets="Build" BeforeTargets="CopyPhotoBoothBuildOutput"
-          Condition="'$(DesignTimeBuild)' != 'true' and '$(IsCrossTargetingBuild)' != 'true' and ('$(MSBuildProjectName)' == 'ExperienceX' or '$(MSBuildProjectName)' == 'Controller')">
+  <Target Name="GenerateSaftThingsUpdateManifest" AfterTargets="Build" BeforeTargets="CreateSaftThingsPreview"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(IsCrossTargetingBuild)' != 'true' and ('$(MSBuildProjectName)' == 'Experience' or '$(MSBuildProjectName)' == 'Controller')">
+    <Delete Files="$(TargetDir)Onboarding\Install-SaftThings.cmd" />
     <ItemGroup>
-      <_PhotoBoothUpdateFiles Include="$(TargetDir)**\*"
+      <_SaftThingsUpdateFiles Include="$(TargetDir)**\*"
           Exclude="$(TargetDir)Media\**\*;$(TargetDir)logs\**\*;$(TargetDir)Output\**\*;$(TargetDir)Configuration\**\*;$(TargetDir)appsettings.*;$(TargetDir)experience.log;$(TargetDir)build-manifest.sha256" />
-      <_PhotoBoothUpdateFiles Include="$(TargetDir)appsettings.defaults.json" />
-      <_PhotoBoothUpdateFiles Include="$(TargetDir)appsettings.environment.json" Condition="'$(MSBuildProjectName)' == 'Controller'" />
+      <_SaftThingsUpdateFiles Include="$(TargetDir)appsettings.defaults.json" />
+      <_SaftThingsUpdateFiles Include="$(TargetDir)appsettings.environment.json" Condition="'$(MSBuildProjectName)' == 'Controller'" />
     </ItemGroup>
-    <GetFileHash Files="@(_PhotoBoothUpdateFiles)" Algorithm="SHA256">
-      <Output TaskParameter="Items" ItemName="_PhotoBoothUpdateHashes" />
+    <GetFileHash Files="@(_SaftThingsUpdateFiles)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_SaftThingsUpdateHashes" />
     </GetFileHash>
     <ItemGroup>
-      <_PhotoBoothUpdateHashes Update="@(_PhotoBoothUpdateHashes)">
-        <PackagePath>$([MSBuild]::MakeRelative('$(TargetDir)', '%(_PhotoBoothUpdateHashes.FullPath)'))</PackagePath>
-      </_PhotoBoothUpdateHashes>
+      <_SaftThingsUpdateHashes Update="@(_SaftThingsUpdateHashes)">
+        <PackagePath>$([MSBuild]::MakeRelative('$(TargetDir)', '%(_SaftThingsUpdateHashes.FullPath)'))</PackagePath>
+      </_SaftThingsUpdateHashes>
     </ItemGroup>
-    <WriteLinesToFile File="$(TargetDir)build-manifest.sha256" Lines="@(_PhotoBoothUpdateHashes->'%(FileHash)|%(PackagePath)')"
+    <WriteLinesToFile File="$(TargetDir)build-manifest.sha256" Lines="@(_SaftThingsUpdateHashes->'%(FileHash)|%(PackagePath)')"
         Overwrite="true" WriteOnlyWhenDifferent="true" Encoding="UTF-8" />
   </Target>
 
-  <Target Name="CopyPhotoBoothBuildOutput" AfterTargets="Build"
-          Condition="'$(CopyBuildOutputToOneDrive)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(IsCrossTargetingBuild)' != 'true' and ('$(MSBuildProjectName)' == 'Camera' or '$(MSBuildProjectName)' == 'Experience' or '$(MSBuildProjectName)' == 'ExperienceX' or '$(MSBuildProjectName)' == 'Controller')">
-    <Warning Condition="'$(PhotoBoothBinRoot)' == ''" Text="OneDrive is not configured. Skipping the PhotoBooth output copy. Set PhotoBoothOneDriveRoot or PhotoBoothBinRoot to choose a destination." />
-    <PropertyGroup>
-      <_PhotoBoothDestination>$(PhotoBoothBinRoot)\$(MSBuildProjectName)\</_PhotoBoothDestination>
-    </PropertyGroup>
-    <ItemGroup Condition="'$(PhotoBoothBinRoot)' != ''">
-      <_PhotoBoothBuildFiles Include="$(TargetDir)**\*"
-          Exclude="$(TargetDir)logs\**\*;$(TargetDir)Output\**\*;$(TargetDir)experience.log" />
-      <!-- Build deployment must never overwrite a hostname's working configuration or recovery files. -->
-      <_PhotoBoothBuildFiles Remove="$(TargetDir)appsettings.*;$(TargetDir)Configuration\**\*"
-          Condition="'$(MSBuildProjectName)' == 'ExperienceX' or '$(MSBuildProjectName)' == 'Controller'" />
-      <_PhotoBoothBuildFiles Include="$(TargetDir)appsettings.defaults.json"
-          Condition="('$(MSBuildProjectName)' == 'ExperienceX' or '$(MSBuildProjectName)' == 'Controller') and Exists('$(TargetDir)appsettings.defaults.json')" />
-      <_PhotoBoothBuildFiles Include="$(TargetDir)appsettings.environment.json"
-          Condition="'$(MSBuildProjectName)' == 'Controller' and Exists('$(TargetDir)appsettings.environment.json')" />
-    </ItemGroup>
-    <Copy Condition="'$(PhotoBoothBinRoot)' != ''" SourceFiles="@(_PhotoBoothBuildFiles)"
-          DestinationFiles="@(_PhotoBoothBuildFiles->'$(_PhotoBoothDestination)%(RecursiveDir)%(Filename)%(Extension)')"
-          SkipUnchangedFiles="true" />
-    <Message Condition="'$(PhotoBoothBinRoot)' != ''" Importance="high"
-             Text="$(MSBuildProjectName) build output copied to $(_PhotoBoothDestination)" />
+  <Target Name="CreateSaftThingsPreview" AfterTargets="Build"
+          Condition="'$(CreatePreviewPackage)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(IsCrossTargetingBuild)' != 'true' and ('$(MSBuildProjectName)' == 'Experience' or '$(MSBuildProjectName)' == 'Controller')">
+    <Error Condition="!$([System.IO.Path]::IsPathFullyQualified('$(SaftThingsPreviewRoot)'))" Text="SaftThingsPreviewRoot must be an absolute local preview directory." />
+    <PropertyGroup><_SaftPreview>$(SaftThingsPreviewRoot)\$(MSBuildProjectName)\</_SaftPreview></PropertyGroup>
+    <Copy SourceFiles="@(_SaftThingsUpdateFiles)" DestinationFiles="@(_SaftThingsUpdateFiles->'$(_SaftPreview)%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(TargetDir)build-manifest.sha256" DestinationFiles="$(_SaftPreview)build-manifest.sha256" SkipUnchangedFiles="true" />
+    <ItemGroup><_SaftPreviewSetup Include="$(TargetDir)Onboarding\**\*" /></ItemGroup>
+    <Copy SourceFiles="@(_SaftPreviewSetup)" DestinationFiles="@(_SaftPreviewSetup->'$(SaftThingsPreviewRoot)\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Message Importance="high" Text="$(MSBuildProjectName) preview package: $(_SaftPreview). Use Publish.cmd to promote tested files." />
+    <WriteLinesToFile File="$(SaftThingsPreviewRoot)\preview-package.json" Lines="{&quot;Profile&quot;:&quot;Preview&quot;}" Overwrite="true" WriteOnlyWhenDifferent="true" Encoding="UTF-8" />
   </Target>
 </Project>

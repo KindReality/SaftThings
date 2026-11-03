@@ -26,7 +26,7 @@ internal sealed class ControllerAnnouncements(Func<ControllerOptions> options, A
     public void Start() { _started=true; Publish(); _server.Publish(_media.Bytes, _media.Revision, "/media"); _signal.Wait(0); _announcing=Task.Run(AnnounceAsync); }
     internal void RefreshMedia()
     {
-        var root = mediaDirectory?.Invoke() ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Home Technologies", "Controller", "Media");
+        var root = mediaDirectory?.Invoke() ?? PhotoBooth.Configuration.ApplicationPaths.Media("Controller");
         var inventory = MediaInventory.Read(root);
         var bytes = inventory.Serialize();
         var revision = MediaInventory.Revision(bytes);

@@ -40,7 +40,10 @@ internal sealed record ControllerOptions : BroadcastOptions
     {
         using var document = JsonDocument.Parse(text); RejectDuplicates(document.RootElement);
         var value = JsonSerializer.Deserialize<ControllerOptions>(text, Json) ?? throw new ArgumentException("Configuration must be an object.");
-        value = value with { Build = environment }; value.Validate(); return value;
+        value = value with { Build = environment }; value.Validate();
+        if (PhotoBooth.Configuration.ApplicationPaths.IsPreview)
+            value = value with { Arduinos = [], ArduinoDiscovery = value.ArduinoDiscovery with { Enabled = false }, PeerDiscovery = value.PeerDiscovery with { Enabled = false } };
+        return value;
     }
     public PlaylistOptions Playlist(string name, string? type = null) => Playlists.FirstOrDefault(p => Same(p.Name, name) && (type is null || p.Type == type)) ?? throw new ArgumentException($"Missing {type ?? ""} playlist: {name}.");
     public SceneOptions Scene(string name) => Scenes.FirstOrDefault(s => Same(s.Name, name)) ?? throw new ArgumentException($"Unknown scene: {name}.");

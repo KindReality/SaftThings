@@ -12,6 +12,7 @@ internal sealed class ControlWindow : Form
     private readonly string _path;
     private readonly Icon _applicationIcon;
     private readonly string? _templateDirectory;
+    private PhotoBooth.Configuration.ConfigurationReplica? _configurationReplica;
     private readonly Label _identity = new() { AutoSize = true, Text = "Starting Controller…", Dock = DockStyle.Fill };
     private readonly ComboBox _playlists = new DarkComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 250 };
     private readonly ComboBox _scenes = new DarkComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 250 };
@@ -230,11 +231,15 @@ internal sealed class ControlWindow : Form
             if (_closing) { await _host.DisposeAsync(); _host = null; _closed = true; Close(); return; }
             if (_templateDirectory is not null)
             {
-                _updates = new PhotoBooth.Updates.BuildUpdateMonitor("Controller", _templateDirectory) { DeferAutomaticRestart = () => _standby };
+                var source = PhotoBooth.Configuration.MachineConfigurationFiles.ApplicationDirectory("Controller");
+                var environment = Controller.Configuration.BuildEnvironment.Load(Path.Combine(AppContext.BaseDirectory, "appsettings.environment.json"));
+                _configurationReplica = new(_path, PhotoBooth.Configuration.MachineConfigurationFiles.Resolve("Controller"),
+                    json => Controller.Configuration.ControllerOptions.Parse(json, environment));
+                _updates = new PhotoBooth.Updates.BuildUpdateMonitor("Controller", source) { DeferAutomaticRestart = () => _standby };
                 _updates.ManualRestartFailed += reason => { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(() => { _restarting = false; _host?.Log.Warning("ControllerRestartFailed", reason); RefreshState(); })); };
             }
-            var controllerSource = _templateDirectory ?? Path.GetDirectoryName(PhotoBooth.Configuration.MachineConfigurationFiles.Resolve("Controller"))!;
-            var experienceSource = Path.Combine(Path.GetDirectoryName(controllerSource)!, "ExperienceX");
+            var controllerSource = PhotoBooth.Configuration.MachineConfigurationFiles.ApplicationDirectory("Controller");
+            var experienceSource = Path.Combine(Path.GetDirectoryName(controllerSource)!, "Experience");
             _experience = new(experienceSource, () => !_closing && _host.Options.ExperienceSupervisionEnabled, _host.Log);
             _refresh.Start();
             RefreshState();
@@ -368,6 +373,7 @@ internal sealed class ControlWindow : Form
         try
         {
             if (_experience is not null) await _experience.DisposeAsync();
+            if (_configurationReplica is not null) await _configurationReplica.DisposeAsync();
             if (_updates is not null) await _updates.StopAsync(_shutdownBoth);
             await _host.DisposeAsync();
             if (_shutdownBoth) await ExperienceProcessMonitor.StopExperienceAsync(_host.Log);

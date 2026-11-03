@@ -1,58 +1,34 @@
-# Build and run SaftThings
+# Build, preview and publish
 
-## Prerequisites
+Keep the repository at its existing location. Windows x64 and the .NET 9 SDK are required for development; installed apps use the x64 .NET 9 Desktop Runtime. Optional Arduino, WLED and licensed SoundSpectrum G-Force integrations remain separate.
 
-- Windows x64, Git, and a .NET SDK supporting `net9.0-windows`.
-- The x64 .NET 9 Desktop Runtime for running the applications.
-- OneDrive configured for the current application configuration workflow.
-- A working GPU for Experience video. Arduino, WLED, and SoundSpectrum G-Force are optional integrations.
+## Development workflow
 
-Compiled shaders are included. A Windows SDK with `fxc.exe` is needed only when changing HLSL; use `experiencex/Compile-Shaders.ps1`.
+- `Build.cmd` builds the Release solution and verifies a complete package under `artifacts\preview`. Ordinary `dotnet build SaftThings.sln -c Release -m:1` also creates preview packages. Builds never write to the installation share, regardless of the registered SaftThings variable.
+- `Preview.cmd` starts the preview Controller and Experience with separate configuration, caches, programs and logs. Close installed copies first: preview shares the normal single-instance and global-shortcut behavior. Attach a debugger to these preview processes when needed.
+- `Preview.cmd -Action StopPreview` stops only the preview processes.
+- `Publish.cmd` promotes the exact verified preview package to `%PROGRAMDATA%\SaftThings\Deployment`. It does not rebuild, overwrite working configuration/media, or require a preview to be running. A changed/incomplete package is rejected before touching deployment. Both app manifests are published after all payload files.
 
-## Build
+For automation, call `Development\Workflow.ps1 -Action Build|Preview|StopPreview|Publish`. Publishing accepts an explicit `-Destination` for an isolated test or authorized remote destination. A failed build cannot publish a partially updated preview: Build.cmd records both verified manifest fingerprints.
 
-Run from the repository root:
+Preview uses only process-local settings: SaftThings points at the preview package and SaftThingsProfile is Preview. The installed user environment setting is unchanged. UDP traffic and catalog endpoints use loopback addresses and ports 54342-54345. Arduino access, peer media discovery and LED streaming are disabled. Put sample media in `%LOCALAPPDATA%\SaftThings\Preview\Controller\Media`; preview Experience copies it locally through the normal local-controller path.
 
-```powershell
-dotnet build SaftThings.sln -c Release
-```
+Launch setup and preview from File Explorer or a standalone Windows terminal. Packaged developer tools can redirect AppData writes into private storage even when their child processes report no package identity. Setup and preview check the physical storage location and reject that context before running the applications or migrating data.
 
-To build only the applications:
+## Installation and folders
 
-```powershell
-dotnet build Controller/Controller.csproj -c Release
-dotnet build experiencex/ExperienceX.csproj -c Release
-```
+Run `Setup-Primary.cmd` locally once on the primary, from the repository after building or from a complete deployment package. It publishes to ProgramData, prepares the share and installs both applications. Secondary machines run `\\<PrimaryName>\SaftThings\install.cmd`. Any host name or Windows account is supported; no OneDrive installation mode is used.
 
-NuGet restores dependencies during the build. Outputs are under each project's `bin/Release/net9.0-windows` folder. Existing namespaces, executable names, configuration locations, and network protocols are retained.
+- Source: existing repository, outside OneDrive.
+- Preview packages: `artifacts\preview`, excluded from Git.
+- Published package/settings: `%PROGRAMDATA%\SaftThings\Deployment`, exposed as `\\<PrimaryName>\SaftThings`.
+- Installed binaries: `%LOCALAPPDATA%\Programs\SaftThings\Controller` and `Experience`.
+- Durable local state: `%LOCALAPPDATA%\SaftThings` (Configuration, Packages, Launcher, Logs, Controller\Media, Experience\Media).
+- Preview state: Preview beneath those per-user program/data roots.
+- TEMP: disposable verification/update staging only.
 
-Debug builds select Controller's Development environment; Release builds select Production.
+The persistent user SaftThings variable identifies the published UNC source, not the repository or executable cache. Preview overrides it only in its own processes. See INSTALLATION.md for credentials, migration and primary preparation.
 
-## Installation and configuration
+## Checks
 
-The current apps use configuration templates and per-hostname files under `%OneDrive%\Home Technologies\Bin\Controller` and `%OneDrive%\Home Technologies\Bin\ExperienceX`. `OneDriveConsumer` and `OneDriveCommercial` are fallbacks. Machine-specific settings and media stay outside the source repository.
-
-Builds in this repository do not copy into OneDrive unless explicitly requested. For a deliberate deployment from your development machine:
-
-```powershell
-dotnet build Controller/Controller.csproj -c Release -p:CopyBuildOutputToOneDrive=true
-dotnet build experiencex/ExperienceX.csproj -c Release -p:CopyBuildOutputToOneDrive=true
-```
-
-This publishes build output to the shared OneDrive Bin, where running installations may detect and apply updates. Use the opt-in only when you intend to update those installations. Override `PhotoBoothBinRoot` to choose a different deployment destination; this existing property name remains compatible with the launchers.
-
-For first installation, use `Install-Controller.cmd` and `Install-Experience.cmd` in the corresponding deployed package folders. The scripts check runtime prerequisites and configure network access. Use `Restart-Controller.cmd` and `Restart-Experience.cmd` for subsequent launches and updates. See the application guides for network setup, configuration paths, local runtime locations, media, and optional hardware.
-
-## Tests
-
-These projects are executable test harnesses. After building the solution:
-
-```powershell
-dotnet Controller.Tests/bin/Release/net9.0-windows/Controller.Tests.dll
-dotnet ExperienceX.Tests/bin/Release/net9.0-windows/ExperienceX.Tests.dll
-dotnet Telemetry.Tests/bin/Release/net9.0/Telemetry.Tests.dll
-```
-
-Additional suites are selected by arguments in each harness's `Program.cs`. Hardware and integration suites may require connected displays, audio endpoints, local fixtures, or licensed software. Media fixtures are excluded from Git and must be supplied locally. Read a suite's prerequisites before running it against operational hardware.
-
-See [VALIDATION.md](VALIDATION.md) for the extraction checks and an existing Controller test limitation.
+Run the executable Controller.Tests, Experience.Tests and Telemetry.Tests harnesses from their build outputs. Targeted PowerShell checks under Shared.Tests cover installation, storage migration, publication, offline restarts and package verification. Use Windows PowerShell 5.1 for installer compatibility. Compile changed shaders with Experience\Compile-Shaders.ps1; compiled shaders are included in source.

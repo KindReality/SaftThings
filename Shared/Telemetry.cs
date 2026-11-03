@@ -70,9 +70,9 @@ public static class Telemetry
                 _options.MaxFileBytes < 1024 || _options.RetainedFiles is < 1 or > 1000 ||
                 _options.HealthIntervalSeconds is < 1 or > 86400 || string.IsNullOrWhiteSpace(_options.Directory))
                 throw new ArgumentException("Invalid Telemetry configuration.");
-            _directory = Path.Combine(Path.GetFullPath(_options.Directory, AppContext.BaseDirectory), app);
+            _directory = Path.Combine(Path.GetFullPath(_options.Directory, PhotoBooth.Configuration.ApplicationPaths.DataRoot()), app);
         }
-        catch (Exception ex) { error = ex; _options = new(); _directory = Path.Combine(AppContext.BaseDirectory, "logs", app); }
+        catch (Exception ex) { error = ex; _options = new(); _directory = PhotoBooth.Configuration.ApplicationPaths.Logs(app); }
         _minimum = Rank(_options.MinimumLevel);
         _writer = Task.Run(WriteLoopAsync);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => { Error("UnhandledException", e.ExceptionObject as Exception, new { e.IsTerminating }); Stop(); };
