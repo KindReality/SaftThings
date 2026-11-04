@@ -33,6 +33,19 @@ internal sealed class VisualizationManager : IAsyncDisposable
         public readonly SemaphoreSlim Operations = new(1);
     }
     private readonly Dictionary<string, Instance> _instances = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _externalBackgrounds = new(StringComparer.OrdinalIgnoreCase);
+    internal Task SuppressAsync(string display, bool suppressed)
+    {
+        if (!suppressed) { _externalBackgrounds.Remove(display); return Task.CompletedTask; }
+        _externalBackgrounds.Add(display);
+        if (_instances.TryGetValue(display, out var state))
+        {
+            Stop(display, state, "ExternalBackgroundSelected");
+            return state.Stopping ?? Task.CompletedTask;
+        }
+        return Task.CompletedTask;
+    }
+    internal bool Ready(string display) => _instances.TryGetValue(display, out var state) && state.Owner is not null && state.Fullscreen != 0;
     private readonly AsyncTaskScope _tasks = new("Visualizations");
     private bool _standby;
     private DateTimeOffset _standbyAt;
@@ -76,6 +89,7 @@ internal sealed class VisualizationManager : IAsyncDisposable
         var desired = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var window in windows)
         {
+            if (_externalBackgrounds.Contains(window.DisplayName)) continue;
             var definition = options.ScreensFor(window.DisplayName).FirstOrDefault(s => s.IsVisualization);
             var display = Forms.Screen.AllScreens.FirstOrDefault(s => s.DeviceName.Equals(window.DisplayName, StringComparison.OrdinalIgnoreCase));
             if (definition is null || display is null || !window.Visible || window.State is RendererState.Failed or RendererState.Starting)

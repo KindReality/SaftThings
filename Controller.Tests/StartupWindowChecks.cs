@@ -62,6 +62,14 @@ internal static class StartupWindowChecks
                     await Task.Delay(300);
                     Check(window.WindowState == FormWindowState.Normal, "Configuration mode off does not minimize an explicitly restored window again");
                 }
+                if (configurationMode)
+                {
+                    ConfigurationDefaults.Write(path, JsonSerializer.Serialize(options with { ConfigurationMode = false }, ControllerOptions.Json));
+                    await Until(() => window.WindowState == FormWindowState.Minimized);
+                    Check(!PhotoBooth.Windows.ConfigurationShortcut.ControllerInStandby && !experiencePaused, "Leaving configuration minimizes Controller without hiding or pausing Experience");
+                    window.RestoreFromTaskbar(); await Task.Delay(350);
+                    Check(window.WindowState == FormWindowState.Normal, "A deliberate taskbar restore remains available after exiting configuration");
+                }
                 window.MinimizeBoth(); await Until(() => experiencePaused);
                 Check(window.WindowState == FormWindowState.Minimized && PhotoBooth.Windows.ConfigurationShortcut.ControllerInStandby, "Minimize publishes standby to Experience and retains Controller's taskbar entry");
                 window.WindowState = FormWindowState.Normal; await Until(() => !experiencePaused);

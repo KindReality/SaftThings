@@ -418,7 +418,7 @@ internal sealed class DisplayScreenTrack : IDisposable
     }
     public void DrawMask()
     {
-        if (Screen.IsMask) _mask.Draw(_overlay.Preview ?? Screen.Points, Screen.IsVisualization || Screen.IsNegative, cutout: Screen.IsMat);
+        if (Screen.IsMask) _mask.Draw(_overlay.Preview ?? Screen.Points, Screen.IsBackgroundMask || Screen.IsNegative, cutout: Screen.IsMat);
     }
     internal bool SelectedScreen => _overlay.SelectedScreen;
     internal bool CalibrationVisible => _overlay.Visible(_options);

@@ -28,11 +28,11 @@ internal static class BackgroundVisualizationChecks
                 var change=color=="#000000" ? choice.PressB("DISPLAY2",true)! : choice.PressW()!;
                 if(change.Display!="DISPLAY1")throw new Exception("The color choice followed the cursor instead of its original display.");
                 var saved=ExperienceOptions.Parse(await store.SetBackgroundAsync(change.Display,change.IsTransparent,change.Color));
-                if(saved.ScreensFor("DISPLAY1").Count!=2 || saved.ScreensFor("DISPLAY1").Any(s=>s.IsVisualization) || saved.ScreensFor("DISPLAY1")[0]!=video || saved.ScreensFor("DISPLAY1")[1]!=mat)
-                    throw new Exception("A solid background did not remove only G-Force, preserving other screens/geometry.");
+                if(saved.ScreensFor("DISPLAY1").Count!=3 || saved.ScreensFor("DISPLAY1").Any(s=>s.IsVisualization) || saved.ScreensFor("DISPLAY1")[0]!=video || saved.ScreensFor("DISPLAY1")[1]!=mat || !saved.ScreensFor("DISPLAY1")[2].IsBackgroundMask)
+                    throw new Exception("A solid background did not disable G-Force while preserving its global mask and other screen geometry.");
                 if(DisplayBackground.For("DISPLAY1",saved).A!=1 || saved.DisplayBackgrounds["Projector"].IsTransparent || saved.DisplayBackgrounds["Projector"].BackgroundColor!=color || JsonNode.Parse(File.ReadAllText(path))!["Custom"]!.GetValue<int>()!=17)
                     throw new Exception("Background color/transparency/alias or unrelated configuration was lost.");
-                Console.WriteLine("PASS "+(color=="#000000"?"B,B black":"B,W white")+" atomically removes G-Force and preserves media/mat screens and geometry");
+                Console.WriteLine("PASS "+(color=="#000000"?"B,B black":"B,W white")+" disables G-Force and preserves the global mask, media/mat screens and geometry");
             }
             await Reset("DISPLAY1");var transparent=ExperienceOptions.Parse(await store.SetBackgroundAsync("DISPLAY1",true));
             if(!transparent.ScreensFor("DISPLAY1").Any(s=>s.IsVisualization))throw new Exception("Transparency removed G-Force unnecessarily.");

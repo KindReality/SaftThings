@@ -49,11 +49,12 @@ internal sealed class PlaybackPriorityEvents : IAsyncDisposable
                             chain = chain with { HopCount = BroadcastEnvelope.MaximumHops };
                         }
                     }
-                    var bytes = PlaybackPriorityEvent.Create(settings, request.Source!, request.RequestId, request.IsFade ? request.Command! : request.Value,
-                        notice.Display, label, notice.Screen, request.EffectivePriority, notice.ActivePriority, request.Loop, request.Context, chain);
+                    var deferred = request.Loop && request.Experience.Equals("video", StringComparison.OrdinalIgnoreCase);
+                    var bytes = PlaybackPriorityEvent.Create(settings, request.Source!, request.RequestId, string.IsNullOrWhiteSpace(request.Value) ? request.Command! : request.Value,
+                        notice.Display, label, notice.Screen, request.EffectivePriority, notice.ActivePriority, deferred, request.Context, chain, request.Experience);
                     await _send(bytes, settings, _stop.Token).ConfigureAwait(false);
                     Telemetry.Info("PlaybackPriorityEventSent", new { request.RequestId, notice.Display, notice.Screen, request.Value, request.Command,
-                        RequestedPriority = request.EffectivePriority, notice.ActivePriority, Deferred = request.Loop });
+                        RequestedPriority = request.EffectivePriority, notice.ActivePriority, Deferred = deferred });
                 }
                 catch (OperationCanceledException) when (_stop.IsCancellationRequested) { break; }
                 catch (Exception ex) { Telemetry.Error("PlaybackPriorityEventFailed", ex, new { notice.Request.RequestId, notice.Display, notice.Screen }); }

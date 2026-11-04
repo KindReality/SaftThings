@@ -17,6 +17,7 @@ internal sealed class ExperienceHost : IAsyncDisposable
     private readonly UdpExperienceListener _listener;
     private readonly ExperienceAnnouncements _announcements;
     private readonly PlaybackPriorityEvents _priorityEvents;
+    private readonly YouTubeManager _youtube;
     private AudioOutput[] _inventoryAudio = [];
     private string? _defaultAudioId;
     private readonly LocalControllerConnection _localController;
@@ -39,6 +40,7 @@ internal sealed class ExperienceHost : IAsyncDisposable
         _standby = standby;
         _modeNotice.Suspended = standby;
         _audio.SetPaused(standby);
+        _youtube.SetStandby(standby);
         _displays.SetStandby(standby);
         if (!standby) _configurationShortcut.SwitchTo("Controller");
         if (standby) _modeNotice.Hide();
@@ -397,6 +399,12 @@ internal sealed class ExperienceHost : IAsyncDisposable
         _displays.CloseRequested += () => CloseRequested?.Invoke();
         _announcements = new(() => _options);
         _priorityEvents = new(() => _options);
+        _youtube = new(() => _options, async (display, token) =>
+        {
+            await _configuration.Store.EnsureBackgroundMaskAsync(display, token);
+            await _configuration.ReloadAsync();
+        }, _displays.SuppressVisualizationAsync, ReportYouTube, _priorityEvents.Report);
+        _audioPoll.Tick += (_, _) => _youtube.Refresh();
         _definitions = new(async definitions => { await _configuration.Store.ApplyControllerDefinitionsAsync(definitions); await _configuration.ReloadAsync(); });
         _localController = new(dispatcher, _definitions.ApplyAsync);
         _listener = new(dispatcher, () => _options, HandleRequest, discovered: () => _announcements.RequestAnnouncement());
@@ -582,7 +590,7 @@ internal sealed class ExperienceHost : IAsyncDisposable
                 DisplayName = change.Display,
                 IsTransparent = transparent,
                 BackgroundColor = change.Color,
-                RemovedVisualizationScreens = transparent ? Array.Empty<string>() : visualizations
+                DisabledVisualizationScreens = transparent ? Array.Empty<string>() : visualizations
             });
             _modeNotice.Display($"{change.Display}: {(transparent ? "transparent" : change.Color == "#FFFFFF" ? "white" : "black")}   •   B", display: change.Display);
         }
@@ -814,6 +822,41 @@ internal sealed class ExperienceHost : IAsyncDisposable
         try { _announcements.Publish(_displays.Windows, _screenMedia.Current, _inventoryAudio, _defaultAudioId); }
         catch (Exception ex) { Telemetry.Error("ExperienceInventoryPublishFailed", ex); }
     }
+    private MainWindow[] BackgroundWindows(ExperienceRequest request)
+    {
+        _displays.Refresh();
+        if (request.DisplayName?.Trim() == "*") return _displays.Windows.Where(w => System.Windows.Forms.Screen.AllScreens.Any(s => s.DeviceName.Equals(w.DisplayName, StringComparison.OrdinalIgnoreCase))).ToArray();
+        var selected = _displays.Select(request.DisplayName);
+        return selected is null ? [] : [selected];
+    }
+    private void ReportYouTube(ExperienceRequest request, string display, string name)
+    {
+        _tasks.Run(async token =>
+        {
+            var chain = request.Chain;
+            if (chain is not null)
+            {
+                try { chain = chain.Enter(_options.EffectiveDeviceName + "/event:" + name); }
+                catch (InvalidOperationException) { chain = chain with { HopCount = PhotoBooth.Networking.BroadcastEnvelope.MaximumHops }; }
+            }
+            var bytes = PhotoBooth.Networking.BroadcastEnvelope.Create(_options, "event", "*", new { input = "background", @event = name, value = request.Value, displayName = display }, chain: chain, context: request.Context);
+            await PhotoBooth.Networking.UdpBroadcastSender.SendAsync(bytes, _options, token);
+        }, "Announce YouTube background state");
+    }
+    private void HandleBackgroundFade(ExperienceRequest request)
+    {
+        foreach (var window in BackgroundWindows(request))
+            _tasks.Run(async token =>
+            {
+                try
+                {
+                    Telemetry.Info("BackgroundFadeStarted", new { window.DisplayName, request.Command, request.DurationSeconds }, request.RequestId);
+                    await window.FadeBackgroundAsync(string.Equals(request.Command, "fadeOut", StringComparison.OrdinalIgnoreCase), request.DurationSeconds!.Value, token);
+                    Telemetry.Info("BackgroundFadeCompleted", new { window.DisplayName, request.Command, request.DurationSeconds }, request.RequestId);
+                }
+                catch (TaskCanceledException) { }
+            }, "Fade background");
+    }
     private void HandleVideoFade(ExperienceRequest request)
     {
         try
@@ -849,6 +892,14 @@ internal sealed class ExperienceHost : IAsyncDisposable
             return;
         SetStandby(PhotoBooth.Windows.ConfigurationShortcut.ControllerInStandby);
         if (_standby) { Telemetry.Info("PlaybackCommandIgnoredStandby", new { request.Command, request.Value }, request.RequestId); return; }
+        if (string.Equals(request.Experience, "background", StringComparison.OrdinalIgnoreCase)) { HandleBackgroundFade(request); return; }
+        if (string.Equals(request.Experience, "youtube", StringComparison.OrdinalIgnoreCase))
+        {
+            var windows = BackgroundWindows(request);
+            if (windows.Length == 0) Telemetry.Warning("YouTubeOutputUnavailable", new { request.DisplayName }, request.RequestId);
+            foreach (var window in windows) _youtube.Handle(window, request);
+            return;
+        }
         if (string.Equals(request.Experience, "visualization", StringComparison.OrdinalIgnoreCase))
         {
             _displays.Refresh();
@@ -976,6 +1027,7 @@ internal sealed class ExperienceHost : IAsyncDisposable
         _disposed = true;
         _idleCursor.Dispose();
         _tasks.Cancel();
+        await _youtube.DisposeAsync();
         _configurationShortcut.Dispose();
         _hotkeys.Dispose();
         _modeNotice.Dispose();

@@ -34,6 +34,7 @@ internal sealed class GraphicsResources(nint _hwnd, int _width, int _height, str
     private ID3D11SamplerState _sampler = null!;
     private ID3D11BlendState _videoBlend = null!;
     private ID3D11BlendState _cutoutBlend = null!;
+    private ID3D11BlendState _backgroundFadeBlend = null!;
     private ID3D11Texture2D? _screenLayers;
     private ID3D11RenderTargetView? _screenLayersTarget;
     private ID3D11ShaderResourceView? _screenLayersView;
@@ -129,6 +130,15 @@ internal sealed class GraphicsResources(nint _hwnd, int _width, int _height, str
             RenderTargetWriteMask = ColorWriteEnable.All
         };
         _cutoutBlend = _device.CreateBlendState(cutout);
+        var fade = BlendDescription.Opaque;
+        fade.RenderTarget[0] = new RenderTargetBlendDescription
+        {
+            BlendEnable = true, SourceBlend = Blend.BlendFactor, DestinationBlend = Blend.InverseBlendFactor,
+            BlendOperation = BlendOperation.Add, SourceBlendAlpha = Blend.BlendFactor,
+            DestinationBlendAlpha = Blend.InverseBlendFactor, BlendOperationAlpha = BlendOperation.Add,
+            RenderTargetWriteMask = ColorWriteEnable.All
+        };
+        _backgroundFadeBlend = _device.CreateBlendState(fade);
         var maskShader = Shader("MaskVS.cso");
         _maskVs = _device.CreateVertexShader(maskShader);
         _polygonVideoVs = _device.CreateVertexShader(Shader("PolygonVS.cso"));
@@ -211,7 +221,7 @@ internal sealed class GraphicsResources(nint _hwnd, int _width, int _height, str
         using (var operation = Operation("BindDisplayTarget")) BindTarget(_rtv!);
         using (var operation = Operation("ClearDisplayTarget")) _context.ClearRenderTargetView(_rtv!, background);
     }
-    // Mats erase only the ordered media layers. Background and the owned G-Force mask stay below this target.
+    // Mats erase only ordered media layers. Background, global mask and fade stay below this target.
     internal void BeginScreenLayers()
     {
         using var operation = Operation("PrepareScreenLayers");
@@ -308,12 +318,13 @@ internal sealed class GraphicsResources(nint _hwnd, int _width, int _height, str
             }
         }
     }
-    internal void DrawMask(ID3D11Buffer vertices, int count, bool cutout)
+    internal void DrawMask(ID3D11Buffer vertices, int count, bool cutout, double opacity = 1)
     {
         using var operation = Operation("DrawMaskTriangles");
         AssertOwnerThread();
         _context.PSUnsetShaderResource(0);
-        _context.OMSetBlendState(cutout ? _cutoutBlend : null);
+        _context.OMSetBlendState(cutout ? _cutoutBlend : opacity < 1 ? _backgroundFadeBlend : null,
+            new Color4((float)opacity, (float)opacity, (float)opacity, (float)opacity));
         _context.RSSetState(_polygonRasterizer);
         _context.RSSetViewport(0, 0, _width, _height);
         _context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
@@ -355,7 +366,7 @@ internal sealed class GraphicsResources(nint _hwnd, int _width, int _height, str
     public void Dispose()
     {
         AssertOwnerThread();
-        IDisposable?[] resources = [_infoQueue, _screenLayersView, _screenLayersTarget, _screenLayers, _videoView, _videoTexture, _rtv, _polygonRasterizer, _polygonLayout, _maskPs, _maskVs, _polygonVideoVs, _calibrationCompositePs, _cutoutBlend, _videoBlend, _sampler, _constants, _ps, _vs, _latency, _visual, _target, _composition, _swapChain, _deviceManager, _context, _device];
+        IDisposable?[] resources = [_infoQueue, _screenLayersView, _screenLayersTarget, _screenLayers, _videoView, _videoTexture, _rtv, _polygonRasterizer, _polygonLayout, _maskPs, _maskVs, _polygonVideoVs, _calibrationCompositePs, _backgroundFadeBlend, _cutoutBlend, _videoBlend, _sampler, _constants, _ps, _vs, _latency, _visual, _target, _composition, _swapChain, _deviceManager, _context, _device];
         foreach (var resource in resources)
             try
             {

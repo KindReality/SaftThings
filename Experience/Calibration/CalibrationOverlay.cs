@@ -126,14 +126,14 @@ internal sealed class CalibrationOverlay(Func<double>? clock = null) : IDisposab
     {
         definition ??= _options.ScreensFor(_display).FirstOrDefault(s => s.Id == screenId);
         var k = Preview ?? definition?.Points ?? _options.PointsFor(_display, screenId);
-        var isVisualization = definition?.IsVisualization == true;
+        var isBackgroundMask = definition?.IsBackgroundMask == true;
         var isMat = definition?.IsMat == true;
         var isLed = definition?.IsLed == true;
         UpdatePoints(graphics, k);
         var now = Now;
-        var opacity = _options.ConfigurationMode && (!isVisualization || _selectedScreen) ? 1 : 0;
+        var opacity = _options.ConfigurationMode && (!isBackgroundMask || _selectedScreen) ? 1 : 0;
         var flash = _flashAt >= 0 && now >= _flashAt && now - _flashAt <= 0.28 ? (now - _flashAt) / 0.28 : -1;
-        if (isVisualization && !_selectedScreen && flash < 0) return;
+        if (isBackgroundMask && !_selectedScreen && flash < 0) return;
         var selectedScreen = _selectedScreen && _options.ConfigurationMode;
         var showTools = selectedScreen && _options.CalibrationGridEnabled && !isLed;
         if (selectedScreen)
@@ -143,7 +143,7 @@ internal sealed class CalibrationOverlay(Func<double>? clock = null) : IDisposab
         // Masks can have any number of points, including concave outlines. Keep their grid
         // rectangular within the polygon's bounds without treating its vertices as keystone anchors.
         var gridPoints = k;
-        if (showTools && (isMat || isVisualization))
+        if (showTools && (isMat || isBackgroundMask))
         {
             if (_gridShape != k)
             {
@@ -162,7 +162,7 @@ internal sealed class CalibrationOverlay(Func<double>? clock = null) : IDisposab
             Screen = new(graphics.Width, graphics.Height, (float)(now % 1000), (float)opacity),
             Selection = new(_selectedPoint, _flashPointMask, (float)flash, (float)_flashKind),
             Grid = new(showTools ? 1 : 0, _labelWidth, _labelHeight, selectedScreen ? 1 : 0),
-            Label = new(center.X, center.Y+_labelOffset, selectedScreen ? .16f : _options.ConfigurationMode && !isMat && !isVisualization ? .04f : 0, k.Vertices.Count),
+            Label = new(center.X, center.Y+_labelOffset, selectedScreen ? .16f : _options.ConfigurationMode && !isMat && !isBackgroundMask ? .04f : 0, k.Vertices.Count),
             Row0 = inverse.Item1,
             Row1 = inverse.Item2,
             Row2 = inverse.Item3,

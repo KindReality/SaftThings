@@ -48,7 +48,7 @@ public sealed record ExperienceInventory
         {
             if (screen is null || !Text(screen.Id, 128) || !Text(screen.Name, 80) || screen.Name.Contains('/') ||
                 !Text(screen.Display, 256) || !Text(screen.DisplayLabel, 256) || !screens.Add(screen.Display + "/" + screen.Id) ||
-                screen.Kind is not ("video" or "mat" or "visualization" or "fastled")) throw new ArgumentException("Invalid or duplicate inventory screen.");
+                screen.Kind is not ("video" or "mat" or "visualization" or "fastled" or "background")) throw new ArgumentException("Invalid or duplicate inventory screen.");
             RoleList.Parse(screen.Roles);
         }
         var speakers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

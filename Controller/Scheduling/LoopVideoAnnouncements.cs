@@ -91,6 +91,7 @@ internal sealed class LoopVideoAnnouncements(ICommandDispatcher dispatcher, Acti
     private static string Target(PlaylistCommand command) => JsonSerializer.Serialize(new
     {
         Device = command.Device?.ToUpperInvariant(),
+        Experience = ControllerOptions.Text(command.Payload, "experience")?.ToUpperInvariant(),
         Roles = RoleList.ParseTargets(ControllerOptions.Text(command.Payload, "roles")).Select(r => r.ToUpperInvariant()).ToArray(),
         Screen = ControllerOptions.Text(command.Payload, "screen")?.ToUpperInvariant(),
         Display = ControllerOptions.Text(command.Payload, "displayName")?.ToUpperInvariant()
@@ -136,7 +137,7 @@ internal sealed class LoopVideoAnnouncements(ICommandDispatcher dispatcher, Acti
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token, _stop.Token);
         deadline.CancelAfter(TimeSpan.FromSeconds(entry.Options.RequestLifetimeSeconds));
         Telemetry.SetRequestContext(id, new() { Source = entry.Options.EffectiveDeviceName, Device = command.Device,
-            Experience = "video", Value = ControllerOptions.Text(command.Payload, "value"), Roles = ControllerOptions.Text(command.Payload, "roles"),
+            Experience = ControllerOptions.Text(command.Payload, "experience"), Value = ControllerOptions.Text(command.Payload, "value"), Roles = ControllerOptions.Text(command.Payload, "roles"),
             Scene = command.Context?.Scene, Playlist = command.Context?.Playlist, Item = command.Context?.Item,
             IsAmbient = command.Context?.IsAmbient == true, Priority = "low", CorrelationId = entry.Chain.CorrelationId });
         Task<DispatchReceipt>? pending = null;

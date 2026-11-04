@@ -33,7 +33,7 @@ internal sealed class PlaylistCommandEditor : UserControl
         _serialDevices = options.Arduinos.Select(a => a.Name).Concat(serialDevices ?? []).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         Dock = DockStyle.Top; AutoSize = false; Height = 480; BackColor = DarkTheme.Surface;
         _loadedKind = Kind(command);
-        string[] kinds = ["Video", "Audio", "Fade in", "Fade out", "Scene command", "Local playlist", "Network playlist", "Event", "Arduino", "Advanced JSON"];
+        string[] kinds = ["Video", "Audio", "YouTube", "Pause YouTube", "Resume YouTube", "Stop YouTube", "Restart YouTube", "Fade in", "Fade out", "Background fade in", "Background fade out", "Scene command", "Local playlist", "Network playlist", "Event", "Arduino", "Advanced JSON"];
         _kind = Choice(manual ? _loadedKind == "Event" ? ["Event"] : kinds.Where(k => k != "Event") : kinds, _loadedKind);
         if (manual) { Dock = DockStyle.Fill; Controls.Add(ScrollContainer(_fields, compact: true)); }
         else { var layout = new ShowEditorFields(); layout.Field("Command type", _kind); layout.Wide(_fields); Controls.Add(layout); }
@@ -53,6 +53,12 @@ internal sealed class PlaylistCommandEditor : UserControl
     }
     private static string Kind(PlaylistCommand c)
     {
+        if (ControllerOptions.Same(ControllerOptions.Text(c.Payload, "experience"), "youtube")) return ControllerOptions.Text(c.Payload, "command")?.ToLowerInvariant() switch
+        {
+            "pause" => "Pause YouTube", "resume" => "Resume YouTube", "stop" => "Stop YouTube", "restart" => "Restart YouTube", null or "play" => "YouTube", _ => "Advanced JSON"
+        };
+        if (ControllerOptions.Same(ControllerOptions.Text(c.Payload, "experience"), "background") && VideoFadeCommand.IsFade(ControllerOptions.Text(c.Payload, "command")))
+            return ControllerOptions.Same(ControllerOptions.Text(c.Payload, "command"), "fadeOut") ? "Background fade out" : "Background fade in";
         if (c.Playlist is not null) return "Local playlist";
         if (c.Transport == "arduino") return "Arduino";
         if (c.Type == "event") return "Event";
@@ -67,6 +73,9 @@ internal sealed class PlaylistCommandEditor : UserControl
     {
         "Video" => Application.ShowEditSession.DefaultCommand(),
         "Audio" => new() { Device = "*", Payload = JsonSerializer.SerializeToElement(new { experience = "audio", value = "", audioDevice = "*", volume = 100 }) },
+        "YouTube" => new() { Device = "*", Payload = JsonSerializer.SerializeToElement(new { experience = "youtube", command = "play", value = "", displayName = "*", loop = true, mute = false, volume = 20 }) },
+        "Pause YouTube" or "Resume YouTube" or "Stop YouTube" or "Restart YouTube" => new() { Device = "*", Payload = JsonSerializer.SerializeToElement(new { experience = "youtube", command = kind.Split(' ')[0].ToLowerInvariant(), displayName = "*" }) },
+        "Background fade in" or "Background fade out" => new() { Device = "*", Payload = JsonSerializer.SerializeToElement(new { experience = "background", command = kind.EndsWith("out", StringComparison.Ordinal) ? "fadeOut" : "fadeIn", displayName = "*", durationSeconds = 1 }) },
         "Fade in" or "Fade out" => new() { Device = "*", Payload = JsonSerializer.SerializeToElement(new { experience = "video", command = kind == "Fade in" ? "fadeIn" : "fadeOut", screen = "*", durationSeconds = 1 }) },
         "Local playlist" => new() { Playlist = _show.Playlists.FirstOrDefault(p => p.Type == "storyboard")?.Name ?? "" },
         "Scene command" => new() { Device = _options.EffectiveDeviceName, Payload = JsonSerializer.SerializeToElement(new { command = "scene", value = _show.Scenes.FirstOrDefault()?.Name ?? "" }) },
@@ -99,7 +108,32 @@ internal sealed class PlaylistCommandEditor : UserControl
             var devices = new[] { "*", _options.EffectiveDeviceName }.Concat(_peers.Select(p => p.Inventory.DeviceName));
             if (_loadedKind == "Arduino") devices = _serialDevices;
             _device = Choice(devices, _original.Device ?? "*", true); Field("Destination device", _device);
-            if (_loadedKind is "Fade in" or "Fade out")
+            if (_loadedKind is "YouTube" or "Pause YouTube" or "Resume YouTube" or "Stop YouTube" or "Restart YouTube" or "Background fade in" or "Background fade out")
+            {
+                _target = Choice(new[] { "*" }.Concat(_peers.SelectMany(p => p.Inventory.Screens.Select(s => s.Display))).Distinct(StringComparer.OrdinalIgnoreCase), T("displayName", "*"), true);
+                Field("Display", _target);
+                if (_loadedKind == "YouTube")
+                {
+                    _value = Choice([], T("value"), true); Field("YouTube URL or video ID", _value);
+                    _loop = Check("Loop video", Node("loop")?.GetValue<bool>() == true); _mute = Check("Mute", Node("mute")?.GetValue<bool>() == true);
+                    Watch(_mute, _changed); Watch(_loop, _changed);
+                    _fields.Field("Playback", Toolbar(_mute, _loop));
+                    _volume = Number(0, 100); _volume.Value = Math.Clamp(Node("volume")?.GetValue<decimal>() ?? 20, 0, 100); Field("Volume (%)", _volume);
+                    _fields.Wide(Note("Fades the background to black, starts YouTube, then reveals it when playback is ready. Foreground screens stay visible."));
+                }
+                else if (_loadedKind.StartsWith("Background", StringComparison.Ordinal))
+                {
+                    _fadeDuration = Number(0, 86400); _fadeDuration.DecimalPlaces = 3;
+                    _fadeDuration.Value = Math.Clamp(Node("durationSeconds")?.GetValue<decimal>() ?? 1, 0, 86400); Field("Fade duration (seconds)", _fadeDuration);
+                    _fields.Wide(Note("Fade out covers the background with black. Fade in makes that layer transparent. Video and mat screens above it are unaffected."));
+                }
+                else _fields.Wide(Note(_loadedKind switch {
+                    "Pause YouTube" => "Pauses the current video at its position. The paused picture remains visible.",
+                    "Resume YouTube" => "Continues the paused video from its current position.",
+                    "Restart YouTube" => "Starts the current video from the beginning, or reopens the last video after stopping.",
+                    _ => "Stops the owned YouTube background and reveals the previous background source." }));
+            }
+            else if (_loadedKind is "Fade in" or "Fade out")
             {
                 _target = Choice(new[] { "*" }.Concat(_peers.SelectMany(p => p.Inventory.Screens.Where(s => s.Kind == "video").Select(s => s.Display + "/" + s.Name))), T("screen", "*"), true);
                 Field("Screen", _target);
@@ -149,7 +183,19 @@ internal sealed class PlaylistCommandEditor : UserControl
         if (kind == "Advanced JSON") return JsonSerializer.Deserialize<PlaylistCommand>(_raw!.Text, ControllerOptions.Json) ?? throw new ArgumentException("Missing command JSON.");
         if (kind == "Local playlist") return new() { Playlist = _value!.Text };
         var body = Payload();
-        if (kind is "Fade in" or "Fade out")
+        if (kind is "YouTube" or "Pause YouTube" or "Resume YouTube" or "Stop YouTube" or "Restart YouTube")
+        {
+            body["experience"] = "youtube"; body["command"] = kind == "YouTube" ? "play" : kind.Split(' ')[0].ToLowerInvariant(); body["displayName"] = _target!.Text.Trim();
+            if (kind == "YouTube") { body["value"] = _value!.Text.Trim(); body["loop"] = _loop!.Checked; body["mute"] = _mute!.Checked; body["volume"] = _volume!.Value; }
+            YouTubeCommand.Validate(JsonSerializer.SerializeToElement(body));
+        }
+        else if (kind is "Background fade in" or "Background fade out")
+        {
+            body["experience"] = "background"; body["command"] = kind.EndsWith("out", StringComparison.Ordinal) ? "fadeOut" : "fadeIn";
+            body["displayName"] = _target!.Text.Trim(); body["durationSeconds"] = _fadeDuration!.Value;
+            BackgroundFadeCommand.Validate(JsonSerializer.SerializeToElement(body));
+        }
+        else if (kind is "Fade in" or "Fade out")
         {
             body["experience"] = "video"; body["command"] = kind == "Fade in" ? "fadeIn" : "fadeOut";
             body["screen"] = _target!.Text.Trim(); body["durationSeconds"] = _fadeDuration!.Value;

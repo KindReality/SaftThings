@@ -109,7 +109,12 @@ internal sealed record ControllerOptions : BroadcastOptions
                         continue;
                     }
                     if (command.Transport is not ("udp" or "arduino") || command.Type is not ("command" or "event") || command.Payload.ValueKind != JsonValueKind.Object) throw new ArgumentException($"Invalid command: {playlist.Name}/{item.Name}.");
-                    if (VideoFadeCommand.IsFade(Text(command.Payload, "command"))) VideoFadeCommand.Validate(command.Payload);
+                    if (VideoFadeCommand.IsFade(Text(command.Payload, "command")))
+                    {
+                        if (Same(Text(command.Payload, "experience"), "background")) BackgroundFadeCommand.Validate(command.Payload);
+                        else VideoFadeCommand.Validate(command.Payload);
+                    }
+                    if (Same(Text(command.Payload, "experience"), "youtube")) YouTubeCommand.Validate(command.Payload);
                     VideoPlaybackSpeed.Read(command.Payload);
                     if (command.Transport == "arduino" && (command.Type != "command" || command.Device == "*" || string.IsNullOrWhiteSpace(Text(command.Payload, "command"))))
                         throw new ArgumentException("Serial commands require a named device and a command. The device may be discovered later.");

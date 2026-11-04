@@ -41,7 +41,7 @@ internal sealed class PointCalibration(Func<ExperienceOptions> options,
         SelectScreen(surface);
         return true;
     }
-    private bool IsVisualization(IPointSurface surface) => Definition(options(), surface)?.IsVisualization == true;
+    private bool IsBackgroundMask(IPointSurface surface) => Definition(options(), surface)?.IsBackgroundMask == true;
     private bool IsLedMatrix(IPointSurface surface) => Definition(options(), surface) is { IsLed: true, IsLedArray: false };
     private bool _rotatingLed;
     public void SelectScreen(IPointSurface? surface)
@@ -110,7 +110,7 @@ internal sealed class PointCalibration(Func<ExperienceOptions> options,
          !(_detached.TryGetValue(a, out var first) && first.Contains(b)) && !(_detached.TryGetValue(b, out var second) && second.Contains(a)));
     private PointSnapping NewPointDrag(IPointSurface owner)
     {
-        var surfaces = (IsVisualization(owner) ? new[] { owner } : windows().Where(w => w.DisplayName.Equals(owner.DisplayName, StringComparison.OrdinalIgnoreCase) && !IsVisualization(w) && !IsLocked(w)).Append(owner)).Distinct().ToArray();
+        var surfaces = (IsBackgroundMask(owner) ? new[] { owner } : windows().Where(w => w.DisplayName.Equals(owner.DisplayName, StringComparison.OrdinalIgnoreCase) && !IsBackgroundMask(w) && !IsLocked(w)).Append(owner)).Distinct().ToArray();
         return new(surfaces.ToDictionary(w => w, w => Coordinates(options(), w)), surfaces.ToDictionary(w => w, IsMask), CanJoin, surfaces.ToDictionary(w=>w,IsLedMatrix), surfaces.ToDictionary(w => w, w => Definition(options(), w)?.Type ?? "video"));
     }
     private void Show(IPointSurface owner, int selected)
@@ -192,7 +192,7 @@ internal sealed class PointCalibration(Func<ExperienceOptions> options,
         if (_stopping || !options().ConfigurationMode || _saving)
             return false;
         if (SelectLocked(window)) return false;
-        if (IsVisualization(window) && SelectedScreen != window)
+        if (IsBackgroundMask(window) && SelectedScreen != window)
         {
             SelectScreen(window);
             return false;
@@ -232,7 +232,7 @@ internal sealed class PointCalibration(Func<ExperienceOptions> options,
         if (_stopping || !options().ConfigurationMode || _saving)
             return false;
         if (SelectLocked(window)) return false;
-        if (IsVisualization(window))
+        if (IsBackgroundMask(window))
         {
             SelectScreen(window);
             return false;
@@ -258,7 +258,7 @@ internal sealed class PointCalibration(Func<ExperienceOptions> options,
     }
     public bool BeginEdgeDrag(IPointSurface window, int edge, double x, double y)
     {
-        if (_stopping || _saving || !options().ConfigurationMode || IsVisualization(window) && SelectedScreen != window) return false;
+        if (_stopping || _saving || !options().ConfigurationMode || IsBackgroundMask(window) && SelectedScreen != window) return false;
         if (SelectLocked(window)) return false;
         var original = Coordinates(options(), window);
         if (edge < 0 || edge >= original.Vertices.Count) return false;
@@ -717,7 +717,7 @@ internal sealed class PointCalibration(Func<ExperienceOptions> options,
     public async Task MoveSelectedLayerAsync(bool front)
     {
         var selected = SelectedScreen;
-        if (_stopping || _saving || !options().ConfigurationMode || selected?.ScreenId is null || IsVisualization(selected) || IsLocked(selected)) return;
+        if (_stopping || _saving || !options().ConfigurationMode || selected?.ScreenId is null || IsBackgroundMask(selected) || IsLocked(selected)) return;
         if (_active is not null)
         {
             if (_draft != _original)
@@ -759,7 +759,7 @@ internal sealed class PointCalibration(Func<ExperienceOptions> options,
             _tasks.Run(_ => DeleteSelectedAsync(), "Delete selected screen");
             return true;
         }
-        if (IsVisualization(window) && SelectedScreen != window)
+        if (IsBackgroundMask(window) && SelectedScreen != window)
             return false;
         if (key == (Forms.Keys.Control | Forms.Keys.Z))
         {

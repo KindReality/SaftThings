@@ -114,6 +114,7 @@ internal sealed class PointConfigurationStore(string path)
             changed = true;
         }
         if (!root.ContainsKey("Visualization")) { root["Visualization"] = defaults["Visualization"]?.DeepClone(); changed = true; }
+        if (!root.ContainsKey("YouTube")) { root["YouTube"] = defaults["YouTube"]?.DeepClone(); changed = true; }
         if (root["Visualization"] is JsonObject visualization)
             foreach (var field in defaults["Visualization"]!.AsObject())
                 if (!visualization.ContainsKey(field.Key)) { visualization[field.Key] = field.Value?.DeepClone(); changed = true; }
@@ -233,13 +234,13 @@ internal sealed class PointConfigurationStore(string path)
             DisplayBackground.Parse(color);
         background["BackgroundColor"] = color ?? settings.BackgroundColor;
         background["IsTransparent"] = transparent;
-        // A visualization forces transparency. Remove it with the solid-background save atomically.
+        // Stop G-Force while retaining the global mask for later background sources.
         if (!transparent && root["DisplayScreens"] is JsonObject displays)
         {
             var displayKey = current.DisplayScreens.Keys.FirstOrDefault(d => d.Equals(display, StringComparison.OrdinalIgnoreCase));
             if (displayKey is not null && displays[displayKey] is JsonArray screens)
                 for (int i = screens.Count - 1; i >= 0; i--)
-                    if (screens[i]?["Type"]?.GetValue<string>() == "visualization") screens.RemoveAt(i);
+                    if (screens[i]?["Type"]?.GetValue<string>() == "visualization") screens[i]!["Type"] = "background";
         }
         return true;
     }), cancellation);
@@ -374,6 +375,26 @@ internal sealed class PointConfigurationStore(string path)
         return screens.OfType<JsonObject>().FirstOrDefault(s => id is null ||
             string.Equals(s["Id"]?.GetValue<string>(), id, StringComparison.OrdinalIgnoreCase)) ?? throw new PointEditConflictException();
     }
+    internal Task<string> EnsureBackgroundMaskAsync(string display, CancellationToken cancellation = default) => Task.Run(() => Update(root =>
+    {
+        cancellation.ThrowIfCancellationRequested();
+        ConfigurationSchema.Upgrade(root);
+        var current = ExperienceOptions.Parse(root.ToJsonString());
+        if (root["DisplayScreens"] is not JsonObject displays || displays[display] is not JsonArray screens) throw new PointEditConflictException();
+        var changed = false;
+        if (!current.ScreensFor(display).Any(s => s.IsBackgroundMask))
+        {
+            var maskName = ScreenOptions.AvailableMediaName("background", current.ScreensFor(display));
+            screens.Insert(0, JsonSerializer.SerializeToNode(new ScreenOptions { Id = Guid.NewGuid().ToString("N"), Name = maskName, DefaultName = maskName, Type = "background" }));
+            changed = true;
+        }
+        if (root["DisplayBackgrounds"] is not JsonObject backgrounds) { backgrounds = new(); root["DisplayBackgrounds"] = backgrounds; }
+        var key = DisplayBackground.KeyFor(display, current) ?? display;
+        if (backgrounds[key] is not JsonObject background) { background = JsonSerializer.SerializeToNode(new DisplayBackgroundOptions())!.AsObject(); backgrounds[key] = background; }
+        if (background["IsTransparent"]?.GetValue<bool>() != true) { background["IsTransparent"] = true; changed = true; }
+        return changed;
+    }), cancellation);
+
     public Task<ScreenOptions> AddScreenAsync(string display, CancellationToken cancellation = default, string type = "video", PhotoBooth.Networking.PerspectiveSelection? perspective = null, string? name = null, string roles = "") => Task.Run(() =>
     {
         ScreenOptions? added = null;
@@ -386,6 +407,14 @@ internal sealed class PointConfigurationStore(string path)
                 throw new PointEditConflictException();
             if (type == "visualization" && current.DisplayScreens.Values.SelectMany(s => s).Any(s => s.IsVisualization))
                 throw new InvalidOperationException("Delete the existing visualization before creating one on another display.");
+            if (type == "visualization" && current.ScreensFor(display).FirstOrDefault(s => s.IsBackgroundMask) is { } existingMask)
+            {
+                existingMask.RequireEditable();
+                added = existingMask with { Type = "visualization" };
+                var index = current.ScreensFor(display).ToList().FindIndex(s => s.Id == existingMask.Id);
+                screens[index] = JsonSerializer.SerializeToNode(added);
+                return true;
+            }
             added = ScreenOptions.New(current.ScreensFor(display), type) with
             {
                 Perspective = type is "video" or "fastled" ? perspective : null,
@@ -440,15 +469,15 @@ internal sealed class PointConfigurationStore(string path)
         var screens = root["DisplayScreens"]![display]!.AsArray();
         var screen = current.ScreensFor(display).Single(screen => screen.Id == screenId);
         screen.RequireEditable();
-        if (screen.IsVisualization) return false;
-        var visualization = screens.OfType<JsonObject>().FirstOrDefault(screen => screen["Type"]?.GetValue<string>() == "visualization");
+        if (screen.IsBackgroundMask) return false;
+        var backgroundMask = screens.OfType<JsonObject>().FirstOrDefault(screen => screen["Type"]?.GetValue<string>() is "visualization" or "background");
         var changed = false;
-        if (visualization is not null && screens[0] != visualization)
+        if (backgroundMask is not null && screens[0] != backgroundMask)
         {
-            screens.Remove(visualization); screens.Insert(0, visualization); changed = true;
+            screens.Remove(backgroundMask); screens.Insert(0, backgroundMask); changed = true;
         }
         var index = screens.IndexOf(selected);
-        var target = front ? screens.Count - 1 : visualization is null ? 0 : 1;
+        var target = front ? screens.Count - 1 : backgroundMask is null ? 0 : 1;
         if (index == target) return changed;
         screens.RemoveAt(index);
         screens.Insert(target, selected);

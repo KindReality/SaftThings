@@ -54,10 +54,13 @@ public sealed record ExperienceOptions : PhotoBooth.Networking.BroadcastOptions
     public LocalControllerOptions LocalController { get; init; } = new();
     public PointOptions Points { get; init; } = new();
     public VisualizationOptions Visualization { get; init; } = new();
+    public YouTubeOptions YouTube { get; init; } = new();
     public BlackKeyOptions BlackKey { get; init; } = new();
 
     public void Validate()
     {
+        if (YouTube is null) throw new ArgumentException("YouTube settings cannot be null.");
+        YouTube.Validate();
         if (RendererRecovery is null) throw new ArgumentException("RendererRecovery must be an object.");
         RendererRecovery.Validate();
         ValidateNetwork();
@@ -87,6 +90,7 @@ public sealed record ExperienceOptions : PhotoBooth.Networking.BroadcastOptions
         var configuredDisplays = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var display in DisplayScreens)
         {
+            if (display.Value?.Count(s => s?.IsBackgroundMask == true) > 1) throw new ArgumentException("Each display can have only one global background mask.");
             if (string.IsNullOrWhiteSpace(display.Key) || !configuredDisplays.Add(display.Key) || display.Value is null)
                 throw new ArgumentException("DisplayScreens requires unique display names and nonnull arrays.");
             var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -103,8 +107,8 @@ public sealed record ExperienceOptions : PhotoBooth.Networking.BroadcastOptions
                     if (!screen.IsVideo) throw new ArgumentException("MediaFile bindings belong only to video/image screens.");
                 }
                 if (screen.DefaultName is not null) ScreenOptions.ValidateName(screen.DefaultName);
-                if (screen.Type is not ("video" or "mat" or "visualization" or "fastled"))
-                    throw new ArgumentException("Screen type must be video, mat, visualization or fastled.");
+                if (screen.Type is not ("video" or "mat" or "visualization" or "fastled" or "background"))
+                    throw new ArgumentException("Screen type must be video, mat, visualization, fastled or background.");
                 if (screen.IsNegative && !screen.IsMat)
                     throw new ArgumentException("Only mat screens support IsNegative.");
                 if (screen.Framing is null) throw new ArgumentException("Screen framing cannot be null.");
@@ -115,8 +119,8 @@ public sealed record ExperienceOptions : PhotoBooth.Networking.BroadcastOptions
                     throw new ArgumentException("Screen Brightness must be a percentage from 0 to 100.");
                 if (screen.Points is null)
                     throw new ArgumentException("Each screen requires points.");
-                if (screen.IsVisualization && screen.Perspective is not null)
-                    throw new ArgumentException("Visualization screens cannot have a source perspective.");
+                if (screen.IsBackgroundMask && screen.Perspective is not null)
+                    throw new ArgumentException("Background masks cannot have a source perspective.");
                 screen.BlackKey?.Validate();
                 screen.Perspective?.Validate();
                 if (screen.IsLed != (screen.Perspective?.IsLed == true))

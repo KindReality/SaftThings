@@ -15,6 +15,19 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
     private readonly VisualizationManager _visualizations = new();
     private readonly LedOutputManager _leds = new();
     internal LedOutputManager LedOutput => _leds;
+    internal async Task SuppressVisualizationAsync(string display, bool suppressed, CancellationToken cancellation)
+    {
+        await _visualizations.SuppressAsync(display, suppressed).WaitAsync(cancellation);
+        if (suppressed) return;
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(35);
+        while (_options.ScreensFor(display).Any(s => s.IsVisualization))
+        {
+            cancellation.ThrowIfCancellationRequested(); Refresh();
+            if (_visualizations.Ready(display)) return;
+            if (DateTimeOffset.UtcNow >= deadline) throw new TimeoutException("G-Force did not become ready while restoring the background.");
+            await Task.Delay(100, cancellation);
+        }
+    }
     private void UpdateLeds() => _leds.Update(_windows.Values.SelectMany(w=>w.LedScreens));
     internal int[] VisualizationProcessIds => _visualizations.ProcessIds;
     internal Task ControlVisualizationAsync(ExperienceRequest request, ExperienceOptions options, CancellationToken token) => _visualizations.ExecuteAsync(request, options, token);

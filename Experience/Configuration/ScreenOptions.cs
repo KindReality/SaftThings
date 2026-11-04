@@ -49,8 +49,9 @@ public sealed record ScreenOptions
     [System.Text.Json.Serialization.JsonIgnore] public bool IsMat => Type == "mat";
     [System.Text.Json.Serialization.JsonIgnore] public bool IsVideo => Type == "video";
     [System.Text.Json.Serialization.JsonIgnore] public bool IsVisualization => Type == "visualization";
-    // Visualization points describe its owned inverse mat, not the external fullscreen window.
-    [System.Text.Json.Serialization.JsonIgnore] public bool IsMask => IsMat || IsVisualization;
+    // One fixed background mask applies to every source beneath Experience.
+    [System.Text.Json.Serialization.JsonIgnore] public bool IsBackgroundMask => IsVisualization || Type == "background";
+    [System.Text.Json.Serialization.JsonIgnore] public bool IsMask => IsMat || IsBackgroundMask;
     [System.Text.Json.Serialization.JsonIgnore] public bool SupportsPointInsertion => IsVideo || IsMask;
     internal void ValidatePoints(PointOptions points)
     {
@@ -106,7 +107,7 @@ public sealed record ScreenOptions
     };
     internal static int InsertionIndex(IReadOnlyList<ScreenOptions> existing, ScreenOptions added)
     {
-        if (added.IsVisualization) return 0;
+        if (added.IsBackgroundMask) return 0;
         if (added.IsVideo || added.IsMat)
         {
             for (var index = existing.Count - 1; index >= 0; index--)

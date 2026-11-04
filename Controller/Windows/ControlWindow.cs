@@ -49,7 +49,8 @@ internal sealed class ControlWindow : Form
     private bool _closing, _closed;
     private bool _allowExit, _shutdownBoth, _restarting;
     private volatile bool _standby;
-    private bool _startupMinimizing;
+    private bool _automaticMinimizing;
+    private bool? _lastConfigurationMode;
     private long _nextDisplayCheck;
     private string? _displayTarget, _unavailableDisplay;
     private (string Name, Rectangle Bounds)? _displayPlacement;
@@ -172,7 +173,7 @@ internal sealed class ControlWindow : Form
         FormClosing += StopAsync;
         Resize += (_, _) =>
         {
-            if (_host is null || _closing || _startupMinimizing) return;
+            if (_host is null || _closing || _automaticMinimizing) return;
             if (WindowState == FormWindowState.Minimized) MinimizeBoth();
             else if (_standby) SetStandby(false);
         };
@@ -245,9 +246,7 @@ internal sealed class ControlWindow : Form
             RefreshState();
             if (!_host.Options.ConfigurationMode)
             {
-                _startupMinimizing = true;
-                WindowState = FormWindowState.Minimized;
-                _startupMinimizing = false;
+                MinimizeController();
                 _host.Log.Info("ControllerStartedMinimized", "Controller started in the taskbar with configuration mode off");
             }
             Opacity = 1;
@@ -267,6 +266,8 @@ internal sealed class ControlWindow : Form
         if (_host is null || _closing) return;
         _clearRunning.Enabled = _clearActivity.Enabled = true;
         var options = _host.Options;
+        var leavingConfiguration = _lastConfigurationMode == true && !options.ConfigurationMode;
+        _lastConfigurationMode = options.ConfigurationMode;
         var configurationGlyph = options.ConfigurationMode ? ToolbarGlyph.Play : ToolbarGlyph.Configure;
         if (_configurationButton.Glyph != configurationGlyph)
         {
@@ -280,6 +281,11 @@ internal sealed class ControlWindow : Form
         _showButton.Enabled = options.ConfigurationMode;
         if (!options.ConfigurationMode && (_editor is not null || _showEditor?.Visible == true)) ShowDashboard();
         ApplyDisplayPlacement(options);
+        if (leavingConfiguration)
+        {
+            MinimizeController();
+            _host.Log.Info("ControllerConfigurationClosed", "Controller minimized after leaving configuration; playback continues");
+        }
         _connectionStatus.Text = "●  NETWORK ACTIVE";
         _identity.Text = $"{options.EffectiveDeviceName} • {options.Build.Environment} • Events {options.UdpEventsPort} • Commands {options.UdpCommandsPort}";
         SetChoices(_playlists, options.Playlists.Where(p => p.Type == "storyboard").Select(p => p.Name).ToArray());
@@ -393,6 +399,13 @@ internal sealed class ControlWindow : Form
         else if (Screen.PrimaryScreen is { } display) Bounds = display.Bounds;
         Activate(); Focus();
         _host?.Log.Info("ControllerRestored", "Controller restored from the taskbar");
+    }
+    private void MinimizeController()
+    {
+        // Automatic workspace dismissal must not pause the show like Minimize Both.
+        _automaticMinimizing = true;
+        try { WindowState = FormWindowState.Minimized; }
+        finally { _automaticMinimizing = false; }
     }
     internal void MinimizeBoth()
     {

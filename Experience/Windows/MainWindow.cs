@@ -6,9 +6,15 @@ using PhotoBooth.Diagnostics;
 namespace Experience;
 
 // Only window management runs on the UI dispatcher. Decoding and rendering own a worker thread.
-public sealed class MainWindow : Forms.Form, IPointSurface
+public sealed class MainWindow : Forms.Form, IPointSurface, IBackgroundSurface
 {
     private readonly string _display;
+    string IBackgroundSurface.DisplayName => _display;
+    bool IBackgroundSurface.Available => _available && Visible && !_closing;
+    System.Drawing.Rectangle IBackgroundSurface.Bounds => Forms.Screen.AllScreens.FirstOrDefault(s => s.DeviceName.Equals(_display, StringComparison.OrdinalIgnoreCase))?.Bounds ?? Bounds;
+    Task IBackgroundSurface.FadeAsync(bool fadeOut, double seconds, CancellationToken cancellation) => FadeBackgroundAsync(fadeOut, seconds, cancellation);
+    internal Task FadeBackgroundAsync(bool fadeOut, double seconds, CancellationToken cancellation = default) =>
+        _renderer?.FadeBackgroundAsync(fadeOut, seconds, cancellation) ?? Task.FromException(new InvalidOperationException("The background renderer is unavailable."));
     private readonly System.Drawing.Icon _applicationIcon;
     private ConfigurationSubmenu _submenu;
     internal ConfigurationSubmenu Submenu => _submenu;
@@ -120,10 +126,10 @@ public sealed class MainWindow : Forms.Form, IPointSurface
     internal Action<System.Drawing.Point>? PointerPositionForTest;
     private System.Drawing.Point _mouseDownPosition;
     private readonly Dictionary<string, ScreenSurface> _surfaces = new(StringComparer.OrdinalIgnoreCase);
-    private readonly PointHitCycle _pointCycle = new();
+    private readonly ScreenClickSelection _pointCycle = new();
     private readonly ScreenClickSelection _screenSelection = new();
     private readonly PointHitCycle _edgeCycle = new();
-    private readonly PointHitCycle _edgeDragCycle = new();
+    private readonly ScreenClickSelection _edgeDragCycle = new();
     private ScreenNameEditor? _nameEditor;
     private ScreenSurface? _editingScreen;
     private string? _originalName;
@@ -232,7 +238,7 @@ public sealed class MainWindow : Forms.Form, IPointSurface
         RefreshDisplay();
         var dispatcher = Dispatcher.CurrentDispatcher;
         _renderer = CreateRenderer(dispatcher);
-        _guard = new TopmostGuard(Handle, Dispatcher.CurrentDispatcher, () => Visible && (State != RendererState.Idle || _options.ConfigurationMode || _options.ScreensFor(_display).Any(s => s.IsMat || s.IsVisualization) || DisplayBackground.For(_display, _options).A > 0), () => _renderer?.RequestId);
+        _guard = new TopmostGuard(Handle, Dispatcher.CurrentDispatcher, () => Visible && (State != RendererState.Idle || _options.ConfigurationMode || _options.ScreensFor(_display).Any(s => s.IsMat || s.IsBackgroundMask) || DisplayBackground.For(_display, _options).A > 0), () => _renderer?.RequestId);
         _renderer.SetStandby(_standby);
         ClientSizeChanged += (_, _) => { if (WindowState != Forms.FormWindowState.Minimized) _renderer?.Resize(Math.Max(1, ClientSize.Width), Math.Max(1, ClientSize.Height)); };
         if (_available)
@@ -466,7 +472,9 @@ public sealed class MainWindow : Forms.Form, IPointSurface
         int chosen;
         if (hits.Length > 0)
         {
-            chosen = _pointCycle.Pick(hits);
+            chosen = PickHandle(_pointCycle, hits.Select(i => (i, allPoints[i].screen.Id, allPoints[i].point)),
+                selected?.DisplayName == _display ? selected.ScreenId : null, selected is null ? null : _calibration?.SelectedPoint(selected));
+            _edgeDragCycle.Reset();
             _screenSelection.Reset();
             var dragging = Surface(allPoints[chosen].screen.Id);
             _mouseHeld = _calibration?.Begin(dragging, x, y, allPoints[chosen].point) == true;
@@ -475,10 +483,11 @@ public sealed class MainWindow : Forms.Form, IPointSurface
         }
         else
         {
-            _pointCycle.Pick([]);
+            _pointCycle.Reset();
             var edges = editable.Select((screen, index) => (screen, index, edge: PolygonGeometry.ClosestEdge(screen.Points, x, y, ClientSize.Width, ClientSize.Height)))
                 .Where(item => item.edge.Distance <= 8 * DeviceDpi / 96.0).ToArray();
-            var pickedEdge = _edgeDragCycle.Pick(edges.Select(item => item.index).ToArray());
+            var pickedEdge = PickHandle(_edgeDragCycle, edges.Select(item => (item.index, item.screen.Id, item.edge.Edge)),
+                selected?.DisplayName == _display ? selected.ScreenId : null);
             if (pickedEdge >= 0)
             {
                 _screenSelection.Reset();
@@ -490,7 +499,7 @@ public sealed class MainWindow : Forms.Form, IPointSurface
                 ScreenNameLabel.Bounds(selected.ScreenName, selectedDefinition.Points, ClientSize.Width, ClientSize.Height).Contains(e.Location))
             {
                 _screenSelection.Reset();
-                if (selectedDefinition.IsVisualization || !(selectedDefinition.IsLed ? LedGeometry.Contains(selectedDefinition,x,y,ClientSize.Width,ClientSize.Height) : ScreenSelection.Contains(selectedDefinition.Points, x, y)))
+                if (selectedDefinition.IsBackgroundMask || !(selectedDefinition.IsLed ? LedGeometry.Contains(selectedDefinition,x,y,ClientSize.Width,ClientSize.Height) : ScreenSelection.Contains(selectedDefinition.Points, x, y)))
                 {
                     BeginNameEdit(selected);
                     return;
@@ -501,7 +510,7 @@ public sealed class MainWindow : Forms.Form, IPointSurface
                 Capture = _mouseHeld;
                 return;
             }
-            var candidates = screens.Where(screen => screen.IsVisualization || (screen.IsLed ? LedGeometry.Contains(screen,x,y,ClientSize.Width,ClientSize.Height) : ScreenSelection.Contains(screen.Points, x, y))).Select(screen => screen.Id).ToArray();
+            var candidates = screens.Where(screen => screen.IsBackgroundMask || (screen.IsLed ? LedGeometry.Contains(screen,x,y,ClientSize.Width,ClientSize.Height) : ScreenSelection.Contains(screen.Points, x, y))).Select(screen => screen.Id).ToArray();
             var picked = _screenSelection.Pick(candidates, selected?.DisplayName == _display ? selected.ScreenId : null);
             if (picked is null)
                 _calibration?.SelectDisplay(_display);
@@ -513,6 +522,15 @@ public sealed class MainWindow : Forms.Form, IPointSurface
                 Capture = _mouseHeld;
             }
         }
+    }
+    private static int PickHandle(ScreenClickSelection cycle, IEnumerable<(int Index, string ScreenId, int Handle)> hits,
+        string? selectedScreen, int? selectedHandle = null)
+    {
+        var candidates = hits.Select(h => (h.Index, h.ScreenId, h.Handle, Key: h.ScreenId + ":" + h.Handle)).ToArray();
+        var preferred = candidates.Where(h => h.ScreenId == selectedScreen).OrderByDescending(h => h.Handle == selectedHandle)
+            .Select(h => h.Key).FirstOrDefault();
+        var picked = cycle.Pick(candidates.Select(h => h.Key).ToArray(), preferred);
+        return picked is null ? -1 : candidates.First(h => h.Key == picked).Index;
     }
     private bool BeginSurfaceDrag(ScreenSurface screen, double x, double y)
     {
@@ -576,11 +594,14 @@ public sealed class MainWindow : Forms.Form, IPointSurface
             .Where(item => item.screen.SupportsPointInsertion && item.edge.Distance <= 8 &&
                 !PointEditing.Points(item.screen.Points).Any(p => Math.Sqrt(Math.Pow((p.X - item.edge.Point.X) * (ClientSize.Width - 1), 2) +
                     Math.Pow((p.Y - item.edge.Point.Y) * (ClientSize.Height - 1), 2)) < 2)).ToArray();
-        var chosen = _edgeCycle.Pick(candidates.Select(item => item.index).ToArray());
+        // Inserting a point edits the selected screen, including when another
+        // fullscreen item's boundary lies at exactly the same coordinates.
+        var preferred = candidates.Where(item => item.screen.Id == selected?.ScreenId).Select(item => (int?)item.index).FirstOrDefault();
+        var chosen = preferred ?? _edgeCycle.Pick(candidates.Select(item => item.index).ToArray());
         if (chosen < 0)
         {
             var screens = _options.ScreensFor(_display);
-            bool Hit(ScreenOptions screen) => screen.IsVisualization || (screen.IsLed
+            bool Hit(ScreenOptions screen) => screen.IsBackgroundMask || (screen.IsLed
                 ? LedGeometry.Contains(screen, x, y, ClientSize.Width, ClientSize.Height) : ScreenSelection.Contains(screen.Points, x, y));
             var screen = screens.FirstOrDefault(s => s.Id == selected?.ScreenId && Hit(s)) ?? screens.FirstOrDefault(Hit);
             if (screen is not null) BeginPointSelection(Surface(screen.Id));
@@ -717,7 +738,11 @@ public sealed class MainWindow : Forms.Form, IPointSurface
             var threshold = Forms.SystemInformation.DragSize;
             if (Math.Abs(e.X - _mouseDownPosition.X) >= Math.Max(1, threshold.Width / 2) ||
                 Math.Abs(e.Y - _mouseDownPosition.Y) >= Math.Max(1, threshold.Height / 2))
+            {
                 _screenSelection.Reset();
+                _pointCycle.Reset();
+                _edgeDragCycle.Reset();
+            }
             _calibration?.Move(_dragScreen, (double)e.X / Math.Max(1, ClientSize.Width - 1), (double)e.Y / Math.Max(1, ClientSize.Height - 1));
         }
     }

@@ -17,6 +17,7 @@ internal sealed class VideoRenderer : IDisposable
     private readonly RendererMailbox _commands = new(1024);
     private readonly AutoResetEvent _wake = new(false);
     private readonly GraphicsResources _graphics;
+    private readonly BackgroundFadeLayer _backgroundFade;
     private readonly CalibrationLayer _calibrationLayer = new();
     private readonly Action _drawCalibration;
     private readonly RendererProgress _progress;
@@ -61,6 +62,7 @@ internal sealed class VideoRenderer : IDisposable
         _progress = new(display, () => _commands.Count, captureDiagnostics ?? ((health, reason) => _ = Task.Run(() => RendererDiagnosticCapture.CaptureAsync(health, reason))),
             stallSeconds: () => RendererProgress.WarningTimeout(_options.RendererRecovery.StallTimeoutSeconds));
         _graphics = new(hwnd, width, height, display, _progress, options.GraphicsDebugLayerEnabled);
+        _backgroundFade = new(_graphics);
         _thread = new(Run)
         {
             IsBackground = true,
@@ -84,6 +86,16 @@ internal sealed class VideoRenderer : IDisposable
     }
     private DisplayScreenTrack? Track(string? id) => id is null ? _tracks.FirstOrDefault() : _tracks.FirstOrDefault(t => t.Screen.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
     public void Configure(ExperienceOptions options) => Enqueue("Configure", () => { _options = options; Reconcile(); _needsRedraw = true; });
+    internal Task FadeBackgroundAsync(bool fadeOut, double seconds, CancellationToken cancellation = default)
+    {
+        var accepted = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Enqueue("BackgroundFade", () =>
+        {
+            accepted.TrySetResult(_backgroundFade.Start(fadeOut, seconds)); _needsRedraw = true;
+        }, () => accepted.TrySetCanceled());
+        return FinishAsync();
+        async Task FinishAsync() { var presented = await accepted.Task.WaitAsync(cancellation); await presented.WaitAsync(cancellation); }
+    }
     internal void ShowTools(bool value) => Enqueue("Tools", () => { _toolsVisible=value; _needsRedraw=true; });
     internal void SuppressHelp(bool value) => Enqueue("HelpVisibility", () =>
     {
@@ -275,7 +287,7 @@ internal sealed class VideoRenderer : IDisposable
                     using (var operation = _progress.Begin("SuspendedWait")) _wake.WaitOne(100);
                     continue;
                 }
-                var animating = _tracks.Any(t => _toolsVisible ? t.Animating : t.ContentAnimating);
+                var animating = _backgroundFade.Animating || _tracks.Any(t => _toolsVisible ? t.Animating : t.ContentAnimating);
                 var playing = _tracks.Any(t => t.IsVideoOpen);
                 if (!playing && !animating)
                 {
@@ -340,6 +352,7 @@ internal sealed class VideoRenderer : IDisposable
             foreach (var track in _tracks)
                 Cleanup(track);
             Cleanup(_calibrationLayer);
+            Cleanup(_backgroundFade);
             Cleanup(_graphics);
             if (mediaStarted)
                 MediaFactory.MFShutdown();
@@ -359,13 +372,14 @@ internal sealed class VideoRenderer : IDisposable
         // so a recoverable screen/overlay failure cannot strand the next cleanup or request.
         _framePermit = true;
         _graphics.BeginFrame(_toolsOnly ? new Vortice.Mathematics.Color4(0,0,0,0) : DisplayBackground.For(_display, _options));
-        // Video and mats share the persisted back-to-front order. G-Force is an external window beneath this surface.
-        // Its owned inverse mat is always the bottom internal layer, even after an external config reorder.
-        if (!_toolsOnly) foreach (var track in _tracks.Where(t => t.Screen.IsVisualization))
-            using (var operation = _progress.Begin("DrawVisualizationMask", track.Screen.Id)) track.DrawMask();
+        // External backgrounds share the global inverse mask and black fade below
+        // all ordinary media/mats, even after an external configuration reorder.
+        if (!_toolsOnly) foreach (var track in _tracks.Where(t => t.Screen.IsBackgroundMask))
+            using (var operation = _progress.Begin("DrawBackgroundMask", track.Screen.Id)) track.DrawMask();
+        if (!_toolsOnly) _backgroundFade.Draw();
         var cutouts = !_toolsOnly && _tracks.Any(t => t.Screen.IsMat);
         if (cutouts) _graphics.BeginScreenLayers();
-        foreach (var track in _tracks.Where(t => !_toolsOnly && !t.Screen.IsVisualization))
+        foreach (var track in _tracks.Where(t => !_toolsOnly && !t.Screen.IsBackgroundMask))
         {
             using (var operation = _progress.Begin("DrawVideo", track.Screen.Id)) track.DrawVideo();
             using (var operation = _progress.Begin("DrawMat", track.Screen.Id)) track.DrawMask();
@@ -378,11 +392,12 @@ internal sealed class VideoRenderer : IDisposable
         using (var operation = _progress.Begin("Present")) _graphics.SwapChain.Present(1, PresentFlags.None).CheckError();
         _framePermit = false;
         _progress.Presented();
+        _backgroundFade.Presented();
         _graphics.ReportDebugMessages();
         foreach (var track in _tracks)
             track.Presented();
         _needsRedraw = false;
-        _wasAnimating = _tracks.Any(t => _toolsVisible ? t.Animating : t.ContentAnimating);
+        _wasAnimating = _backgroundFade.Animating || _tracks.Any(t => _toolsVisible ? t.Animating : t.ContentAnimating);
     }
     private void DrawCalibration()
     {

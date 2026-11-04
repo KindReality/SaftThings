@@ -39,7 +39,12 @@ internal sealed record PinnedActionOptions
             throw new ArgumentException("Arduino commands require a named device and command.");
         if (command.Type == "event") ControllerOptions.RequireInput(command.Payload);
         VideoPlaybackSpeed.Read(command.Payload);
-        if (VideoFadeCommand.IsFade(ControllerOptions.Text(command.Payload, "command"))) VideoFadeCommand.Validate(command.Payload);
+        if (VideoFadeCommand.IsFade(ControllerOptions.Text(command.Payload, "command")))
+        {
+            if (ControllerOptions.Same(ControllerOptions.Text(command.Payload, "experience"), "background")) BackgroundFadeCommand.Validate(command.Payload);
+            else VideoFadeCommand.Validate(command.Payload);
+        }
+        else if (ControllerOptions.Same(ControllerOptions.Text(command.Payload, "experience"), "youtube")) YouTubeCommand.Validate(command.Payload);
         else if (ControllerOptions.Text(command.Payload, "experience") is "video" or "audio")
             PhotoBooth.Media.MediaLibrary.Normalize(ControllerOptions.Text(command.Payload, "value") ?? "");
         BroadcastEnvelope.Create(options with { DeviceName = eventSource ?? options.EffectiveDeviceName }, command.Type, command.Device!, command.Payload);

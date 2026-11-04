@@ -4,6 +4,10 @@ internal static class TestSuites
 {
     public static async Task RunAsync(string[] arguments)
     {
+        if (arguments.SequenceEqual(["--background"])) { await BackgroundChecks.Run(); await BackgroundGpuChecks.Run(); return; }
+        if (arguments.SequenceEqual(["--youtube-browser"])) { await YouTubeBrowserChecks.Run(); return; }
+        if (arguments.SequenceEqual(["--youtube-controls"])) { await YouTubeControlHardwareChecks.Run(); return; }
+        if (arguments.SequenceEqual(["--handle-selection"])) { await ScreenHandleSelectionChecks.Run(); return; }
         if (arguments.SequenceEqual(["--configuration-replica"])) { await ConfigurationReplicaChecks.Run(); return; }
         if (arguments.SequenceEqual(["--deployment-root"])) { DeploymentRootChecks.Run(); return; }
         if (arguments.SequenceEqual(["--standby"])) { await StandbyHardwareChecks.Run(); return; }

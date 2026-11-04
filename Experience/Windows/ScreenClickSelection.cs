@@ -1,8 +1,8 @@
 namespace Experience;
 
-// Only a rapid sequence of single clicks drills through overlapping screen bodies.
+// Only a rapid sequence of single clicks drills through overlapping screen targets.
 // A pause, a drag, or a different selection turns the next press into normal use
-// of the selected screen. Stable IDs avoid confusing layers after a reorder.
+// of the selected screen/handle. Stable keys avoid confusing layers after a reorder.
 internal sealed class ScreenClickSelection(Func<long>? clock = null)
 {
     private const long CycleIntervalMilliseconds = 1000;

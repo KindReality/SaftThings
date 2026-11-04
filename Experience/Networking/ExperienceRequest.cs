@@ -95,6 +95,16 @@ public sealed record ExperienceRequest
     {
         request.Context?.Validate();
         PhotoBooth.Networking.RoleList.ParseTargets(request.Roles);
+        if (string.Equals(request.Experience, "youtube", StringComparison.OrdinalIgnoreCase))
+        {
+            PhotoBooth.Networking.YouTubeCommand.Validate(JsonSerializer.SerializeToElement(request, new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull }));
+            return request with { RequestId = RequestIdentity(request.RequestId) };
+        }
+        if (string.Equals(request.Experience, "background", StringComparison.OrdinalIgnoreCase))
+        {
+            PhotoBooth.Networking.BackgroundFadeCommand.Validate(JsonSerializer.SerializeToElement(request, new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull }));
+            return request with { RequestId = RequestIdentity(request.RequestId) };
+        }
         if (request.HasRoles && (request.IsStop || !string.IsNullOrWhiteSpace(request.Screen) || !string.IsNullOrWhiteSpace(request.DisplayName) ||
             !string.IsNullOrWhiteSpace(request.AudioDevice) || request.AudioDevices is not null))
             throw new ArgumentException("Role playback targets cannot include direct screen/display/audio targets or stop commands.");

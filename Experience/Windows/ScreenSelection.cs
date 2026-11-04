@@ -3,8 +3,8 @@ namespace Experience;
 internal static class ScreenSelection
 {
     internal static IEnumerable<ScreenOptions> EditablePoints(IReadOnlyList<ScreenOptions> screens, string? selectedId)
-        => screens.FirstOrDefault(s => s.IsVisualization && s.Id == selectedId) is { } visual
-            ? [visual] : screens.Where(s => !s.IsVisualization);
+        => screens.FirstOrDefault(s => s.IsBackgroundMask && s.Id == selectedId) is { } mask
+            ? [mask] : screens.Where(s => !s.IsBackgroundMask);
     // Selection always uses the configured coordinates, including before video starts.
     public static bool Contains(PointOptions k, double x, double y)
     {
