@@ -1,0 +1,98 @@
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+
+namespace Experience;
+
+// Owns one dedicated background browser, never the user's normal browser windows.
+internal sealed class BackgroundBrowser : IAsyncDisposable
+{
+    private readonly Process _process;
+    private readonly BackgroundProcessJob _job;
+    private readonly FileStream _profileLock;
+    private bool _disposed, _standby;
+    internal int ProcessId => _process.Id;
+    internal bool HasExited => _disposed || _process.HasExited;
+    internal bool HasWindow => Window() != 0;
+    internal bool IsHung { get { var window = Window(); return window != 0 && IsHungAppWindow(window); } }
+    internal BackgroundBrowser(string executable, string profile, string url, params string[] extraArguments)
+        : this(executable, profile, url, null, extraArguments) { }
+    internal BackgroundBrowser(string executable, string profile, string url, Action<string>? prepareProfile, string[] extraArguments)
+    {
+        Directory.CreateDirectory(profile);
+        _profileLock = new(Path.Combine(profile, ".saft-player.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        try
+        {
+            prepareProfile?.Invoke(profile);
+            _job = new();
+            var start = new ProcessStartInfo(Executable(executable)) { UseShellExecute = false };
+            foreach (var argument in new[] { "--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check", "--disable-background-mode", "--autoplay-policy=no-user-gesture-required",
+                "--disable-backgrounding-occluded-windows", "--disable-features=CalculateNativeWinOcclusion", "--start-fullscreen", "--app=" + url }.Concat(extraArguments))
+                start.ArgumentList.Add(argument);
+            _process = Process.Start(start) ?? throw new InvalidOperationException("The background browser did not start.");
+            try { _job.Assign(_process); }
+            catch { try { _process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } _process.Dispose(); throw; }
+        }
+        catch { _job?.Dispose(); _profileLock.Dispose(); throw; }
+    }
+    internal static string Executable(string configured)
+    {
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            var path = Path.GetFullPath(Environment.ExpandEnvironmentVariables(configured));
+            return File.Exists(path) ? path : throw new FileNotFoundException("Configured background browser is unavailable.", path);
+        }
+        foreach (var folder in new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86 })
+            foreach (var relative in new[] { "Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe" })
+            {
+                var path = Path.Combine(Environment.GetFolderPath(folder), relative.Replace('/', Path.DirectorySeparatorChar));
+                if (File.Exists(path)) return path;
+            }
+        throw new FileNotFoundException("Install Google Chrome or Microsoft Edge, or configure the background browser executable.");
+    }
+    internal void SetStandby(bool standby)
+    {
+        _standby = standby;
+        var window = Window(); if (window != 0 && standby) ShowWindowAsync(window, 6);
+    }
+    internal void Place(Rectangle bounds, nint experience)
+    {
+        if (_standby) return;
+        var window = Window(); if (window == 0) return;
+        var style = GetWindowLongPtr(window, -16).ToInt64();
+        SetWindowLongPtr(window, -16, (nint)(style & ~(0x00C00000L | 0x00040000L | 0x00800000L)));
+        ShowWindowAsync(window, 4);
+        SetWindowPos(window, experience, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x4010);
+    }
+    private nint Window()
+    {
+        if (HasExited) return 0;
+        nint result = 0;
+        EnumWindows((window, _) => { GetWindowThreadProcessId(window, out var pid); if (pid == _process.Id && IsWindowVisible(window)) { result = window; return false; } return true; }, 0);
+        return result;
+    }
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed) return;
+        var window = Window(); _disposed = true;
+        if (window != 0) PostMessage(window, 0x10, 0, 0);
+        try
+        {
+            if (!_process.HasExited)
+                try { await _process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); }
+                catch (TimeoutException) { if (!_process.HasExited) _process.Kill(entireProcessTree: true); }
+        }
+        finally { _job.Dispose(); _process.Dispose(); _profileLock.Dispose(); }
+    }
+    private delegate bool Callback(nint window, nint state);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(Callback callback, nint state);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint pid);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint window);
+    [DllImport("user32.dll")] private static extern bool IsHungAppWindow(nint window);
+    [DllImport("user32.dll")] private static extern nint GetWindowLongPtr(nint window, int index);
+    [DllImport("user32.dll")] private static extern nint SetWindowLongPtr(nint window, int index, nint value);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(nint window, int command);
+    [DllImport("user32.dll")] private static extern bool PostMessage(nint window, uint message, nint w, nint l);
+}

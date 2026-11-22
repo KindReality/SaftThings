@@ -156,6 +156,19 @@ internal sealed class YouTubeManager(
             change.Dispose();
         }
     }
+    internal async Task ReleaseAsync(string display, CancellationToken cancellation)
+    {
+        if (!_slots.TryGetValue(display, out var slot)) return;
+        slot.Change?.Cancel(); slot.Change = null; slot.Request = null; slot.Ready = false;
+        await slot.Gate.WaitAsync(cancellation);
+        try
+        {
+            // A newer command arriving during cleanup owns the next source change.
+            if (slot.Change is not null || slot.Request is not null) return;
+            if (slot.Player is { } player) { slot.Player = null; await player.DisposeAsync(); }
+        }
+        finally { slot.Gate.Release(); }
+    }
     internal void Refresh()
     {
         if (_stopping) return;

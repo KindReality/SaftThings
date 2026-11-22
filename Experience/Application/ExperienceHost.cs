@@ -5,7 +5,7 @@ using PhotoBooth.Diagnostics;
 namespace Experience;
 
 // Composition and routing only. Each service owns its events, timers, tasks, and cleanup.
-internal sealed class ExperienceHost : IAsyncDisposable
+internal sealed partial class ExperienceHost : IAsyncDisposable
 {
     private readonly ConfigurationService _configuration;
     private readonly DisplayManager _displays;
@@ -41,6 +41,8 @@ internal sealed class ExperienceHost : IAsyncDisposable
         _modeNotice.Suspended = standby;
         _audio.SetPaused(standby);
         _youtube.SetStandby(standby);
+        if (standby && _streaming is not null)
+            _tasks.Run(token => _streaming.StopAsync(token), "Pause retained streaming providers for standby");
         _displays.SetStandby(standby);
         if (!standby) _configurationShortcut.SwitchTo("Controller");
         if (standby) _modeNotice.Hide();
@@ -407,7 +409,7 @@ internal sealed class ExperienceHost : IAsyncDisposable
         _audioPoll.Tick += (_, _) => _youtube.Refresh();
         _definitions = new(async definitions => { await _configuration.Store.ApplyControllerDefinitionsAsync(definitions); await _configuration.ReloadAsync(); });
         _localController = new(dispatcher, _definitions.ApplyAsync);
-        _listener = new(dispatcher, () => _options, HandleRequest, discovered: () => _announcements.RequestAnnouncement());
+        _listener = new(dispatcher, () => _options, HandleRequest, eventReceived: ReceiveStreamingEvent, discovered: () => _announcements.RequestAnnouncement());
         _configurationShortcut = new("Experience", () => _options.ConfigurationMode, enabled => _tasks.Run(token => SetSharedConfigurationAsync(enabled, token), "Set shared configuration"), FocusExperience,
             () => dispatcher.BeginInvoke(new Action(() => ShutdownRequested?.Invoke())),
             standby => dispatcher.BeginInvoke(new Action(() => SetStandby(standby))));
@@ -897,7 +899,12 @@ internal sealed class ExperienceHost : IAsyncDisposable
         {
             var windows = BackgroundWindows(request);
             if (windows.Length == 0) Telemetry.Warning("YouTubeOutputUnavailable", new { request.DisplayName }, request.RequestId);
-            foreach (var window in windows) _youtube.Handle(window, request);
+            if (_streaming?.State.ActiveProviderId is not null)
+                _tasks.Run(async token => {
+                    await _streaming.StopAsync(token);
+                    foreach (var window in windows) _youtube.Handle(window, request);
+                }, "Switch retained streaming to YouTube");
+            else foreach (var window in windows) _youtube.Handle(window, request);
             return;
         }
         if (string.Equals(request.Experience, "visualization", StringComparison.OrdinalIgnoreCase))
@@ -1027,6 +1034,8 @@ internal sealed class ExperienceHost : IAsyncDisposable
         _disposed = true;
         _idleCursor.Dispose();
         _tasks.Cancel();
+        if (_streamingTickAttached) _audioPoll.Tick -= StreamingTick;
+        if (_streaming is not null) await _streaming.DisposeAsync();
         await _youtube.DisposeAsync();
         _configurationShortcut.Dispose();
         _hotkeys.Dispose();
