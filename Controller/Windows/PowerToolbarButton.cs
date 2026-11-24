@@ -10,8 +10,10 @@ internal sealed class PowerToolbarButton : UserControl
     internal ToolStripMenuItem RestartItem { get; }
     internal ToolStripMenuItem ShutdownItem { get; }
     internal ToolStripMenuItem MinimizeItem { get; }
+    internal ToolStripMenuItem PauseItem { get; }
     private readonly ToolTip _tips = new();
-    private readonly bool _canMinimize;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool Paused { set => PauseItem.Text = value ? "Resume Both" : "Pause Both"; }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool RestartEnabled
     {
@@ -24,9 +26,8 @@ internal sealed class PowerToolbarButton : UserControl
         get => ShutdownItem.Enabled;
         set { ShutdownItem.Enabled = value; UpdateMenu(); }
     }
-    internal PowerToolbarButton(Action restart, Action shutdown, Action? minimize = null)
+    internal PowerToolbarButton(Action restart, Action shutdown, Action minimize, Action togglePause)
     {
-        _canMinimize = minimize is not null;
         AutoScaleMode = AutoScaleMode.Inherit; Size = new(76, 40); Margin = new(3, 2, 3, 2);
         BackColor = DarkTheme.Background; AccessibleName = "Power controls";
         RestartButton.Dock = DockStyle.Fill; RestartButton.Margin = Padding.Empty;
@@ -34,21 +35,22 @@ internal sealed class PowerToolbarButton : UserControl
         Controls.Add(RestartButton); Controls.Add(MenuButton);
         RestartItem = new("Restart", null, (_, _) => restart());
         ShutdownItem = new("Shutdown", null, (_, _) => shutdown());
-        MinimizeItem = new("Minimize", null, (_, _) => minimize?.Invoke()) { Enabled = minimize is not null };
-        Menu.Items.Add(MinimizeItem); Menu.Items.Add(RestartItem); Menu.Items.Add(ShutdownItem);
+        MinimizeItem = new("Minimize to tray", null, (_, _) => minimize());
+        PauseItem = new("Pause Both", null, (_, _) => togglePause());
+        Menu.Items.Add(MinimizeItem); Menu.Items.Add(PauseItem); Menu.Items.Add(RestartItem); Menu.Items.Add(ShutdownItem);
         Menu.BackColor = DarkTheme.Surface; Menu.ForeColor = DarkTheme.Text; Menu.AccessibleName = "Controller power menu";
         Menu.ShowImageMargin = false; Menu.Font = new("Segoe UI", 10); Menu.Padding = new(4);
         Menu.Renderer = new ToolStripProfessionalRenderer(new PowerMenuColors()) { RoundedEdges = false };
-        MinimizeItem.Padding = RestartItem.Padding = ShutdownItem.Padding = new(10, 6, 10, 6);
+        MinimizeItem.Padding = PauseItem.Padding = RestartItem.Padding = ShutdownItem.Padding = new(10, 6, 10, 6);
         RestartButton.Click += (_, _) => restart();
         MenuButton.Click += (_, _) => OpenMenu();
-        _tips.SetToolTip(RestartButton, "Restart Controller and Experience"); _tips.SetToolTip(MenuButton, "Minimize, restart or shut down both applications");
+        _tips.SetToolTip(RestartButton, "Restart Controller and Experience"); _tips.SetToolTip(MenuButton, "Minimize Controller, pause or resume both, restart or shut down");
         RestartEnabled = ShutdownEnabled = false;
     }
     private void UpdateMenu()
     {
         MenuButton.Enabled = RestartButton.Enabled || ShutdownItem.Enabled;
-        MinimizeItem.Enabled = _canMinimize && ShutdownItem.Enabled;
+        MinimizeItem.Enabled = PauseItem.Enabled = ShutdownItem.Enabled;
     }
     internal void OpenMenu()
     {

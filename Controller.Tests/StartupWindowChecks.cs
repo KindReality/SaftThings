@@ -39,8 +39,8 @@ internal static class StartupWindowChecks
             try
             {
                 await Until(() => window.Opacity == 1);
-                Check(window.Visible && window.ShowInTaskbar && window.WindowState == (configurationMode ? FormWindowState.Normal : FormWindowState.Minimized),
-                    configurationMode ? "Configuration mode starts with a visible workspace" : "Configuration mode off starts minimized with a taskbar entry");
+                Check(window.Visible == configurationMode,
+                    configurationMode ? "Configuration mode starts with a visible workspace" : "Configuration mode off starts in the system tray");
                 Check(!PhotoBooth.Windows.ConfigurationShortcut.ControllerInStandby, "Starting minimized does not enter standby or stop the show");
                 if (!configurationMode)
                 {
@@ -50,30 +50,37 @@ internal static class StartupWindowChecks
                     await sender.SendAsync(command, new IPEndPoint(IPAddress.Loopback, options.UdpCommandsPort));
                     await Until(() => Descendants(window).OfType<Label>().Any(label => label.Text == "Scene: active • Active"));
                     await Task.Delay(1100);
-                    Check(window.WindowState == FormWindowState.Minimized, "Scene commands and display polling continue without restoring the minimized window");
+                    Check(!window.Visible, "Scene commands and display polling continue without restoring the hidden window");
                     if (Screen.AllScreens.FirstOrDefault(s => !s.Primary) is { } secondary)
                     {
                         ConfigurationDefaults.Write(path, JsonSerializer.Serialize(options with { DefaultDisplayName = secondary.DeviceName }, ControllerOptions.Json));
-                        await Until(() => window.RestoreBounds == secondary.Bounds);
-                        Check(window.WindowState == FormWindowState.Minimized, "Changing the assigned display does not restore the minimized window");
+                        await Until(() => window.Bounds == secondary.Bounds);
+                        Check(!window.Visible, "Changing the assigned display does not restore the hidden window");
                     }
-                    window.RestoreFromTaskbar();
-                    Check(window.WindowState == FormWindowState.Normal && window.Opacity == 1 && window.ShowInTaskbar, "Taskbar restore still opens the Controller workspace");
+                    window.RestoreFromTray();
+                    Check(window.Visible && window.WindowState == FormWindowState.Normal && window.Opacity == 1, "Tray restore opens the Controller workspace");
                     await Task.Delay(300);
                     Check(window.WindowState == FormWindowState.Normal, "Configuration mode off does not minimize an explicitly restored window again");
                 }
                 if (configurationMode)
                 {
                     ConfigurationDefaults.Write(path, JsonSerializer.Serialize(options with { ConfigurationMode = false }, ControllerOptions.Json));
-                    await Until(() => window.WindowState == FormWindowState.Minimized);
+                    await Until(() => !window.Visible);
                     Check(!PhotoBooth.Windows.ConfigurationShortcut.ControllerInStandby && !experiencePaused, "Leaving configuration minimizes Controller without hiding or pausing Experience");
-                    window.RestoreFromTaskbar(); await Task.Delay(350);
-                    Check(window.WindowState == FormWindowState.Normal, "A deliberate taskbar restore remains available after exiting configuration");
+                    window.RestoreFromTray(); await Task.Delay(350);
+                    Check(window.Visible && window.WindowState == FormWindowState.Normal, "Tray restore remains available after exiting configuration");
                 }
-                window.MinimizeBoth(); await Until(() => experiencePaused);
-                Check(window.WindowState == FormWindowState.Minimized && PhotoBooth.Windows.ConfigurationShortcut.ControllerInStandby, "Minimize publishes standby to Experience and retains Controller's taskbar entry");
-                window.WindowState = FormWindowState.Normal; await Until(() => !experiencePaused);
-                Check(!PhotoBooth.Windows.ConfigurationShortcut.ControllerInStandby, "Native taskbar restore clears standby in both applications");
+                window.WindowState = FormWindowState.Minimized;
+                Check(!window.Visible && !experiencePaused && !PhotoBooth.Windows.ConfigurationShortcut.ControllerInStandby,
+                    "Native minimize hides Controller without pausing Experience");
+                window.RestoreFromTray();
+                window.TogglePauseBoth(); await Until(() => experiencePaused);
+                Check(window.Visible && PhotoBooth.Windows.ConfigurationShortcut.ControllerInStandby, "Pause Both enters standby with Controller visible");
+                window.WindowState = FormWindowState.Minimized;
+                window.RestoreFromTray();
+                Check(window.Visible && experiencePaused, "Tray restore preserves an explicit pause");
+                window.TogglePauseBoth(); await Until(() => !experiencePaused);
+                Check(!PhotoBooth.Windows.ConfigurationShortcut.ControllerInStandby, "Resume Both clears standby");
             }
             catch (Exception ex) { failure = ex; }
             finally { window.ExitController(); }

@@ -11,6 +11,7 @@ internal sealed class ControlWindow : Form
 {
     private readonly string _path;
     private readonly Icon _applicationIcon;
+    private readonly NotifyIcon _trayIcon;
     private readonly string? _templateDirectory;
     private PhotoBooth.Configuration.ConfigurationReplica? _configurationReplica;
     private readonly Label _identity = new() { AutoSize = true, Text = "Starting Controller…", Dock = DockStyle.Fill };
@@ -49,7 +50,6 @@ internal sealed class ControlWindow : Form
     private bool _closing, _closed;
     private bool _allowExit, _shutdownBoth, _restarting;
     private volatile bool _standby;
-    private bool _automaticMinimizing;
     private bool? _lastConfigurationMode;
     private long _nextDisplayCheck;
     private string? _displayTarget, _unavailableDisplay;
@@ -58,12 +58,15 @@ internal sealed class ControlWindow : Form
     public ControlWindow(string path, string? templateDirectory = null)
     {
         _path = path;
-        _configurationShortcut = new("Controller", () => _host?.Options.ConfigurationMode == true, enabled => { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(() => SetSharedConfiguration(enabled))); }, () => { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(FocusEditor)); }, () => { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(ExitController)); });
+        _configurationShortcut = new("Controller", () => _host?.Options.ConfigurationMode == true, enabled => { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(() => SetSharedConfiguration(enabled))); }, () => { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(FocusEditor)); }, () => { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(ExitController)); },
+            minimize: () => { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(MinimizeController)); });
         _templateDirectory = templateDirectory;
         using (var icon = typeof(ControlWindow).Assembly.GetManifestResourceStream("Controller.Assets.Application.ico")
             ?? throw new InvalidOperationException("The Controller icon is missing."))
             _applicationIcon = new Icon(icon);
         Icon = _applicationIcon;
+        _trayIcon = new NotifyIcon { Icon = _applicationIcon, Text = "SaftThings Controller" };
+        _trayIcon.DoubleClick += (_, _) => RestoreFromTray();
         ShowInTaskbar = true;
         Text = "Home Technologies • Controller";
         TopMost = true;
@@ -117,7 +120,7 @@ internal sealed class ControlWindow : Form
         }
         _editorButton = PageButton("Perspectives"); _liveButton = PageButton("Live"); _showButton = PageButton("Scenes");
         _backButton = new(ToolbarGlyph.Return, "Return to dashboard") { Visible = false };
-        _powerButton = new(RestartBoth, ShutdownBoth, MinimizeBoth);
+        _powerButton = new(RestartBoth, ShutdownBoth, MinimizeController, TogglePauseBoth);
         navigation.Controls.AddRange([_powerButton, configuration, _editorButton, _showButton, _liveButton, _backButton]);
         _toolbarTips.SetToolTip(_backButton, "Return to dashboard");
         _toolbarTips.SetToolTip(configuration, "Enter configuration mode (Ctrl+Shift+C)");
@@ -173,9 +176,7 @@ internal sealed class ControlWindow : Form
         FormClosing += StopAsync;
         Resize += (_, _) =>
         {
-            if (_host is null || _closing || _automaticMinimizing) return;
-            if (WindowState == FormWindowState.Minimized) MinimizeBoth();
-            else if (_standby) SetStandby(false);
+            if (WindowState == FormWindowState.Minimized) MinimizeController();
         };
     }
 
@@ -232,7 +233,9 @@ internal sealed class ControlWindow : Form
             if (_closing) { await _host.DisposeAsync(); _host = null; _closed = true; Close(); return; }
             if (_templateDirectory is not null)
             {
-                var source = PhotoBooth.Configuration.MachineConfigurationFiles.ApplicationDirectory("Controller");
+                var sharedRelease = PhotoBooth.Configuration.MachineConfigurationFiles.ApplicationDirectory("Controller");
+                var machineRelease = sharedRelease + "." + Environment.MachineName;
+                var source = File.Exists(Path.Combine(machineRelease, "build-manifest.sha256")) ? machineRelease : sharedRelease;
                 var environment = Controller.Configuration.BuildEnvironment.Load(Path.Combine(AppContext.BaseDirectory, "appsettings.environment.json"));
                 _configurationReplica = new(_path, PhotoBooth.Configuration.MachineConfigurationFiles.Resolve("Controller"),
                     json => Controller.Configuration.ControllerOptions.Parse(json, environment));
@@ -247,7 +250,7 @@ internal sealed class ControlWindow : Form
             if (!_host.Options.ConfigurationMode)
             {
                 MinimizeController();
-                _host.Log.Info("ControllerStartedMinimized", "Controller started in the taskbar with configuration mode off");
+                _host.Log.Info("ControllerStartedMinimized", "Controller started in the system tray with configuration mode off");
             }
             Opacity = 1;
         }
@@ -367,7 +370,7 @@ internal sealed class ControlWindow : Form
         e.Cancel = true;
         if (!_allowExit && e.CloseReason is CloseReason.UserClosing or CloseReason.TaskManagerClosing)
         {
-            MinimizeBoth();
+            MinimizeController();
             return;
         }
         if (_closing) return;
@@ -389,29 +392,29 @@ internal sealed class ControlWindow : Form
         Close();
     }
 
-    internal void RestoreFromTaskbar()
+    internal void RestoreFromTray()
     {
         if (_closing || _closed) return;
-        SetStandby(false);
-        Show(); WindowState = FormWindowState.Normal;
+        WindowState = FormWindowState.Normal;
+        Show();
+        _trayIcon.Visible = false;
         _displayPlacement = null; _nextDisplayCheck = 0;
         if (_host is not null) ApplyDisplayPlacement(_host.Options);
         else if (Screen.PrimaryScreen is { } display) Bounds = display.Bounds;
         Activate(); Focus();
-        _host?.Log.Info("ControllerRestored", "Controller restored from the taskbar");
+        _host?.Log.Info("ControllerRestored", "Controller restored from the system tray");
     }
     private void MinimizeController()
     {
-        // Automatic workspace dismissal must not pause the show like Minimize Both.
-        _automaticMinimizing = true;
-        try { WindowState = FormWindowState.Minimized; }
-        finally { _automaticMinimizing = false; }
+        if (_closing || _closed || _restarting) return;
+        _trayIcon.Visible = true;
+        Hide();
     }
-    internal void MinimizeBoth()
+    internal void TogglePauseBoth()
     {
         if (_closing || _closed || _restarting) return;
-        SetStandby(true);
-        WindowState = FormWindowState.Minimized;
+        SetStandby(!_standby);
+        _powerButton.Paused = _standby;
     }
     private void SetStandby(bool standby)
     {
@@ -464,7 +467,7 @@ internal sealed class ControlWindow : Form
     private void FocusEditor()
     {
         if (_closing) return;
-        if (WindowState == FormWindowState.Minimized) { RestoreFromTaskbar(); return; }
+        if (!Visible || WindowState == FormWindowState.Minimized) { RestoreFromTray(); return; }
         Activate(); Focus();
     }
     private void CloseEditors()
@@ -521,7 +524,7 @@ internal sealed class ControlWindow : Form
     }
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { _toolbarTips.Dispose(); _configurationShortcut.Dispose(); CloseEditors(); _live?.Dispose(); _showEditor?.Dispose(); _refresh.Dispose(); }
+        if (disposing) { _trayIcon.Dispose(); _toolbarTips.Dispose(); _configurationShortcut.Dispose(); CloseEditors(); _live?.Dispose(); _showEditor?.Dispose(); _refresh.Dispose(); }
         base.Dispose(disposing);
         if (disposing) _applicationIcon.Dispose();
     }
