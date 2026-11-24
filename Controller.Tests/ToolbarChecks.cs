@@ -5,10 +5,10 @@ internal static class ToolbarChecks
     internal static void Run()
     {
         void Check(bool condition, string text) { if (!condition) throw new Exception(text); Console.WriteLine("PASS " + text); }
-        var restarts = 0; var shutdowns = 0; var minimizes = 0;
+        var restarts = 0; var shutdowns = 0; var minimizes = 0; var pauses = 0;
         using var form = new Form { ClientSize = new(720, 100), FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false,
             BackColor = DarkTheme.Background, StartPosition = FormStartPosition.Manual, Location = new(-32000, -32000) };
-        using var power = new PowerToolbarButton(() => restarts++, () => shutdowns++, () => minimizes++) { Location = new(628, 28) };
+        using var power = new PowerToolbarButton(() => restarts++, () => shutdowns++, () => minimizes++, () => pauses++) { Location = new(628, 28) };
         form.Controls.Add(power); form.Show();
         Check(!power.RestartButton.Enabled && !power.MenuButton.Enabled, "Power controls stay disabled until actions are available");
         power.ShutdownEnabled = true;
@@ -18,8 +18,10 @@ internal static class ToolbarChecks
         Check(power.RestartButton.AccessibleName == "Restart Controller and Experience", "Power icon describes restarting both applications");
         Check(restarts == 1 && shutdowns == 0, "Power icon performs one restart and never shuts down");
         power.MenuButton.PerformClick();
-        Check(power.Menu.Visible && power.Menu.Items.Cast<ToolStripItem>().Select(i => i.Text).SequenceEqual(["Minimize", "Restart", "Shutdown"]), "Chevron opens the themed Minimize / Restart / Shutdown menu without invoking an action");
-        power.MinimizeItem.PerformClick(); Check(minimizes == 1 && restarts == 1 && shutdowns == 0, "Minimize invokes standby without restarting or shutting down");
+        Check(power.Menu.Visible && power.Menu.Items.Cast<ToolStripItem>().Select(i => i.Text).SequenceEqual(["Minimize to tray", "Pause Both", "Restart", "Shutdown"]), "Power menu separates minimizing from standby");
+        power.MinimizeItem.PerformClick(); Check(minimizes == 1 && pauses == 0 && restarts == 1 && shutdowns == 0, "Minimize only hides Controller");
+        power.PauseItem.PerformClick(); power.Paused = true;
+        Check(pauses == 1 && power.PauseItem.Text == "Resume Both", "The same menu item resumes a deliberate pause");
         power.Menu.Close(); power.RestartItem.PerformClick(); power.ShutdownItem.PerformClick();
         Check(restarts == 2 && shutdowns == 1, "Restart and Shutdown menu items invoke their respective actions once");
         Check(power.MenuButton.Left >= power.RestartButton.Right && power.MenuButton.Height == power.RestartButton.Height,

@@ -11,18 +11,20 @@ internal sealed class ConfigurationShortcut : Forms.NativeWindow, IDisposable
     private readonly uint _focus = RegisterWindowMessage("HomeTechnologies.FocusApplication.v1");
     private readonly uint _close = RegisterWindowMessage("HomeTechnologies.CloseApplication.v1");
     private readonly uint _standby = RegisterWindowMessage("HomeTechnologies.Standby.v1");
+    private readonly uint _minimize = RegisterWindowMessage("HomeTechnologies.MinimizeApplication.v1");
     private const string StandbyProperty = "HomeTechnologies.Standby";
     private readonly Action<bool>? _standbyReceived;
     private readonly Func<bool> _configured;
     private readonly Action<bool>? _stateReceived;
     private readonly Action? _focusReceived;
     private readonly Action? _closeReceived;
+    private readonly Action? _minimizeReceived;
     private readonly Forms.Timer _retry = new() { Interval = 1000 };
     private bool _registered, _disposed;
     internal bool OwnsShortcut => _registered && !_disposed;
-    public ConfigurationShortcut(string application, Func<bool> configured, Action<bool> received, Action focus, Action? close = null, Action<bool>? standby = null)
+    public ConfigurationShortcut(string application, Func<bool> configured, Action<bool> received, Action focus, Action? close = null, Action<bool>? standby = null, Action? minimize = null)
     {
-        _configured = configured; _stateReceived = received; _focusReceived = focus; _closeReceived = close; _standbyReceived = standby;
+        _configured = configured; _stateReceived = received; _focusReceived = focus; _closeReceived = close; _standbyReceived = standby; _minimizeReceived = minimize;
         CreateHandle(new Forms.CreateParams { Caption = "HomeTechnologies.Configuration." + application });
         _retry.Tick += (_, _) => TryRegister();
         TryRegister(); _retry.Start();
@@ -60,6 +62,11 @@ internal sealed class ConfigurationShortcut : Forms.NativeWindow, IDisposable
         var target = FindWindow(null, "HomeTechnologies.Configuration." + application);
         return target != 0 && PostMessage(target, RegisterWindowMessage("HomeTechnologies.CloseApplication.v1"), 0, 0);
     }
+    public static bool RequestMinimize(string application)
+    {
+        var target = FindWindow(null, "HomeTechnologies.Configuration." + application);
+        return target != 0 && PostMessage(target, RegisterWindowMessage("HomeTechnologies.MinimizeApplication.v1"), 0, 0);
+    }
     private void TryRegister() { if (!_disposed && !_registered) _registered = RegisterHotKey(Handle, HotkeyId, 0x4006, 0x43); }
     public static bool ControllerRunning => FindWindow(null, "HomeTechnologies.Configuration.Controller") != 0;
     public static bool ExperienceRunning => FindWindow(null, "HomeTechnologies.Configuration.Experience") != 0;
@@ -91,6 +98,7 @@ internal sealed class ConfigurationShortcut : Forms.NativeWindow, IDisposable
         if (!_disposed && (uint)m.Msg == _focus) { _focusReceived?.Invoke(); return; }
         if (!_disposed && (uint)m.Msg == _close) { _closeReceived?.Invoke(); return; }
         if (!_disposed && (uint)m.Msg == _standby) { _standbyReceived?.Invoke(m.WParam != 0); return; }
+        if (!_disposed && (uint)m.Msg == _minimize) { _minimizeReceived?.Invoke(); return; }
         base.WndProc(ref m);
     }
     public void Dispose()

@@ -460,17 +460,17 @@ internal static class Program
             try
             {
                 var controls = Descendants(window).ToArray(); var run = controls.OfType<Button>().Single(b => b.Text == "Run playlist"); var cancel = controls.OfType<Button>().Single(b => b.Text == "Cancel selected"); var activate = controls.OfType<Button>().Single(b => b.Text == "Activate scene");
-                await UntilAsync(() => run.Enabled && activate.Enabled); Check(window.Visible && controls.OfType<Label>().Any(l => l.Text.Contains("Development")), "Monitoring window shows identity and environment");
-                Check(window.WindowState == FormWindowState.Minimized && window.ShowInTaskbar, "Controller starts minimized when configuration mode is off");
-                window.RestoreFromTaskbar();
+                await UntilAsync(() => run.Enabled && activate.Enabled);
+                Check(!window.Visible && controls.OfType<Label>().Any(l => l.Text.Contains("Development")), "Controller starts in the tray with its identity and environment initialized");
+                window.RestoreFromTray();
                 var power = controls.OfType<PowerToolbarButton>().Single();
-                Check(power.MenuButton.Enabled && power.ShutdownItem.Enabled && power.Menu.Items.Cast<ToolStripItem>().Select(i => i.Text).SequenceEqual(["Restart", "Shutdown"]), "Power menu exposes Restart and Shutdown with correct startup availability");
-                controls.OfType<ToolbarIconButton>().Single(b => b.Glyph == ToolbarGlyph.Minimize).PerformClick();
-                Check(window.Visible && window.ShowInTaskbar && window.WindowState == FormWindowState.Minimized && !window.IsDisposed, "Minimize keeps Controller running with its taskbar entry");
+                Check(power.MenuButton.Enabled && power.ShutdownItem.Enabled && power.Menu.Items.Cast<ToolStripItem>().Select(i => i.Text).SequenceEqual(["Minimize to tray", "Pause Both", "Restart", "Shutdown"]), "Power menu exposes the independent window and playback actions");
+                power.MinimizeItem.PerformClick();
+                Check(!window.Visible && !window.IsDisposed, "Minimize hides Controller and keeps it running");
                 await Task.Delay(1250);
-                Check(window.WindowState == FormWindowState.Minimized, "Display polling leaves Controller minimized");
-                window.RestoreFromTaskbar();
-                Check(window.Visible && window.ShowInTaskbar && window.Bounds == Screen.PrimaryScreen!.Bounds && window.WindowState == FormWindowState.Normal, "Taskbar restore shows Controller full screen on the primary display");
+                Check(!window.Visible, "Display polling leaves Controller hidden");
+                window.RestoreFromTray();
+                Check(window.Visible && window.Bounds == Screen.PrimaryScreen!.Bounds && window.WindowState == FormWindowState.Normal, "Tray restore shows Controller on the primary display");
                 Check(window.FormBorderStyle == FormBorderStyle.None && window.Opacity == 1 && window.Bounds == Screen.PrimaryScreen!.Bounds, "Controller starts as a borderless full-screen workspace");
                 if (Screen.AllScreens.FirstOrDefault(display => !display.Primary) is { } secondary)
                 {
@@ -478,10 +478,10 @@ internal static class Program
                     await UntilAsync(() => window.Bounds == secondary.Bounds);
                     Check(window.WindowState == FormWindowState.Normal, "Live Controller display alias edits reposition the normal window");
                     window.Close();
-                    Check(window.Visible && window.ShowInTaskbar && window.WindowState == FormWindowState.Minimized, "Closing Controller minimizes instead of hiding or exiting");
-                    window.RestoreFromTaskbar();
+                    Check(!window.Visible && !window.IsDisposed, "Closing the window sends Controller to the tray without exiting");
+                    window.RestoreFromTray();
                     await Task.Delay(1250);
-                    Check(window.Bounds == secondary.Bounds, "Taskbar restore retains the configured display");
+                    Check(window.Bounds == secondary.Bounds, "Tray restore retains the configured display");
                     ConfigurationDefaults.Write(path, JsonSerializer.Serialize(settings, ControllerOptions.Json));
                     await UntilAsync(() => window.Bounds == Screen.PrimaryScreen!.Bounds);
                     Check(true, "Clearing Controller display selection returns the window to the primary display");
