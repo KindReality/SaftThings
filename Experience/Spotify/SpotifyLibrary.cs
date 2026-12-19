@@ -98,11 +98,15 @@ internal sealed partial class SpotifyPlaybackClient
         }
 
         var player = await ReadPlayerAsync().ConfigureAwait(false);
+        if (!player.DeviceActive)
+            player = await ActivateLocalDeviceAsync(Environment.MachineName, token).ConfigureAwait(false);
         if (!player.DeviceActive || player.DeviceRestricted || player.DeviceId is not { Length: > 0 } deviceId)
             throw new InvalidOperationException("Choose an active Spotify playback device before starting a shuffled playlist.");
 
         var device = "device_id=" + Uri.EscapeDataString(deviceId);
-        if (player.Shuffle != true)
+        // A paused Connect player may disallow shuffle until it starts a playlist.
+        var deferShuffle = player.Shuffle != true && player.ShuffleRestricted;
+        if (player.Shuffle != true && !deferShuffle)
         {
             using var shuffle = await SendSpotifyAsync(session, HttpMethod.Put, "/me/player/shuffle?state=true&" + device, null, token).ConfigureAwait(false);
             RequireSuccess(shuffle);
@@ -119,9 +123,26 @@ internal sealed partial class SpotifyPlaybackClient
                 throw new InvalidOperationException("Spotify did not confirm shuffle, so the playlist was not started.");
         }
 
-        var body = JsonSerializer.Serialize(new { context_uri = "spotify:playlist:" + playlistId });
+        var context = "spotify:playlist:" + playlistId;
+        var body = JsonSerializer.Serialize(new { context_uri = context });
         using var started = await SendSpotifyAsync(session, HttpMethod.Put, "/me/player/play?" + device, body, token).ConfigureAwait(false);
         RequireSuccess(started);
+        if (!deferShuffle) return;
+
+        // The playlist has already started. Enable shuffle as soon as Spotify allows it;
+        // an unavailable optional shuffle command must not undo successful playback.
+        for (var check = 0; check < 8; check++)
+        {
+            if (check > 0) await Task.Delay(350, token).ConfigureAwait(false);
+            player = await ReadPlayerAsync().ConfigureAwait(false);
+            if (player.DeviceActive && player.DeviceId != deviceId) return;
+            if (!player.DeviceActive || !player.Playing || player.ContextUri != context) continue;
+            if (player.Shuffle == true) return;
+            if (player.ShuffleRestricted) continue;
+            using var shuffle = await SendSpotifyAsync(session, HttpMethod.Put, "/me/player/shuffle?state=true&" + device, null, token).ConfigureAwait(false);
+            if (shuffle.StatusCode != HttpStatusCode.Forbidden) RequireSuccess(shuffle);
+            return;
+        }
     }
 
     private async Task<HttpResponseMessage> SendSpotifyAsync(SpotifyAuthorization session, HttpMethod method, string path,

@@ -121,6 +121,32 @@ internal static class SpotifyChecks
                 "Wait for shuffle confirmation and pin playback to the same device without appending to the queue.");
 
             firstRequest = handler.Calls;
+            const string availableDevices = """{"devices":[{"id":"speaker","name":"Everywhere","is_active":true,"is_restricted":false},{"id":"local","name":"BETA","is_active":false,"is_restricted":false}]}""";
+            handler.Replies.Enqueue(_ => Json(availableDevices));
+            handler.Replies.Enqueue(_ => Json("""{"device":{"id":"speaker","name":"Everywhere","is_active":true}}"""));
+            handler.Replies.Enqueue(_ => Json(availableDevices));
+            handler.Replies.Enqueue(request =>
+            {
+                using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+                Check(body.RootElement.GetProperty("device_ids")[0].GetString() == "local", "Selecting Spotify on a computer transfers only to its local Connect device.");
+                return new(HttpStatusCode.NoContent);
+            });
+            handler.Replies.Enqueue(_ => Json("""{"device":{"id":"local","name":"BETA","is_active":true}}"""));
+            var local = await client.ActivateLocalDeviceAsync("BETA", default);
+            Check(local.DeviceName == "BETA" && local.DeviceActive && handler.Calls == firstRequest + 5,
+                "Local activation is host-aware and returns the confirmed Connect destination without waiting for another poll.");
+
+            firstRequest = handler.Calls;
+            handler.Replies.Enqueue(_ => Json("""{"shuffle_state":false,"device":{"id":"speaker","is_active":true},"actions":{"disallows":{"toggling_shuffle":true}}}"""));
+            handler.Replies.Enqueue(_ => new(HttpStatusCode.NoContent));
+            handler.Replies.Enqueue(_ => Json("""{"is_playing":true,"shuffle_state":false,"context":{"uri":"spotify:playlist:0123456789012345678901"},"device":{"id":"speaker","is_active":true}}"""));
+            handler.Replies.Enqueue(_ => new(HttpStatusCode.NoContent));
+            await client.ChangePlaybackAsync("playlist", playlistId, default);
+            Check(handler.Addresses.Skip(firstRequest).Select(address => new Uri(address).PathAndQuery).SequenceEqual([
+                "/v1/me/player", "/v1/me/player/play?device_id=speaker", "/v1/me/player", "/v1/me/player/shuffle?state=true&device_id=speaker"]),
+                "When shuffle is disallowed on an idle player, start the playlist first and enable shuffle once it is available.");
+
+            firstRequest = handler.Calls;
             handler.Replies.Enqueue(_ => Player(false));
             handler.Replies.Enqueue(_ => new(HttpStatusCode.Forbidden));
             try { await client.ChangePlaybackAsync("playlist", playlistId, default); throw new Exception("Rejected shuffle accepted."); }

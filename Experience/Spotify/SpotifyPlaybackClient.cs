@@ -83,6 +83,39 @@ internal sealed partial class SpotifyPlaybackClient(HttpClient http, SpotifyAuth
         return new(await ParseAsync(playback, cancellation).ConfigureAwait(false), destinations, canTransfer);
     }
 
+    internal async Task<SpotifyPlayback> ActivateLocalDeviceAsync(string host, CancellationToken cancellation)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(TimeSpan.FromSeconds(12));
+        var token = deadline.Token;
+        var transferRequested = false;
+        bool IsLocalActive(SpotifyPlayback player) => player.DeviceActive && !player.DeviceRestricted && player.DeviceId is not null &&
+            string.Equals(player.DeviceName, host, StringComparison.OrdinalIgnoreCase);
+        try
+        {
+            while (true)
+            {
+                var controls = await ControlsAsync(null, token).ConfigureAwait(false);
+                var player = controls.Playback;
+                if (IsLocalActive(player)) return player;
+                var local = controls.Destinations.Where(device => device.Id is not null && !device.Restricted &&
+                    string.Equals(device.Name, host, StringComparison.OrdinalIgnoreCase)).ToArray();
+                if (local.Length > 1) throw new InvalidOperationException($"Multiple Spotify destinations match {host}. Choose a destination.");
+                if (!transferRequested && local.Length == 1)
+                {
+                    var transferred = await ControlsAsync(local[0].Key, token).ConfigureAwait(false);
+                    transferRequested = true;
+                    if (IsLocalActive(transferred.Playback)) return transferred.Playback;
+                }
+                await Task.Delay(500, token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+        {
+            throw new InvalidOperationException($"Spotify did not activate {host}. Open Spotify on that computer and try again.");
+        }
+    }
+
     public async Task<SpotifyPlayback?> ReadAsync(CancellationToken cancellation)
     {
         var session = await store.ReadAsync(cancellation).ConfigureAwait(false);

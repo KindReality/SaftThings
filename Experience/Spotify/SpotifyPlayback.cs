@@ -15,6 +15,8 @@ internal sealed record SpotifyPlayback
     public string? Album { get; init; }
     public string? Artwork { get; init; }
     public bool? Shuffle { get; init; }
+    public bool ShuffleRestricted { get; init; }
+    public string? ContextUri { get; init; }
     public string? Repeat { get; init; }
     public double? PositionSeconds { get; init; }
     public double? DurationSeconds { get; init; }
@@ -48,6 +50,8 @@ internal sealed record SpotifyPlayback
             {
                 JsonValueKind.True => true, JsonValueKind.False => false, _ => null
             },
+            ShuffleRestricted = Flag(Field(Field(root, "actions"), "disallows"), "toggling_shuffle"),
+            ContextUri = Text(Field(root, "context"), "uri"),
             Repeat = Text(root, "repeat_state"),
             Album = Text(Field(item, "album"), "name"), PositionSeconds = Seconds(root, "progress_ms"), DurationSeconds = Seconds(item, "duration_ms"),
             DeviceId = Text(device, "id"), DeviceName = Text(device, "name"), DeviceType = Text(device, "type"),

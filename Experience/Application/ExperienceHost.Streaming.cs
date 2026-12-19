@@ -208,6 +208,8 @@ internal sealed partial class ExperienceHost
                         if (replacingBrowser) await _displays.AllowConfiguredBackgroundAsync(display);
                         await PresentSpotifyAsync(surface, display, _options.Spotify.ShowWindowFirst, token);
                         state = StreamingSelection();
+                        var spotify = new SpotifyPlaybackClient(SpotifyControlsHttp, new(SpotifyAuthorizationStore.DefaultPath));
+                        await spotify.ActivateLocalDeviceAsync(Environment.MachineName, token);
                     }
                     else
                     {
