@@ -49,8 +49,11 @@ public sealed record ScreenOptions
     [System.Text.Json.Serialization.JsonIgnore] public bool IsMat => Type == "mat";
     [System.Text.Json.Serialization.JsonIgnore] public bool IsVideo => Type == "video";
     [System.Text.Json.Serialization.JsonIgnore] public bool IsVisualization => Type == "visualization";
+    [System.Text.Json.Serialization.JsonIgnore] public bool IsCapture => Type == "capture";
+    [System.Text.Json.Serialization.JsonIgnore] public bool IsHomeAssistant => Type == "homeAssistant";
+    [System.Text.Json.Serialization.JsonIgnore] public bool IsBackgroundSource => IsVisualization || IsCapture || IsHomeAssistant;
     // One fixed background mask applies to every source beneath Experience.
-    [System.Text.Json.Serialization.JsonIgnore] public bool IsBackgroundMask => IsVisualization || Type == "background";
+    [System.Text.Json.Serialization.JsonIgnore] public bool IsBackgroundMask => IsBackgroundSource || Type == "background";
     [System.Text.Json.Serialization.JsonIgnore] public bool IsMask => IsMat || IsBackgroundMask;
     [System.Text.Json.Serialization.JsonIgnore] public bool SupportsPointInsertion => IsVideo || IsMask;
     internal void ValidatePoints(PointOptions points)
@@ -83,12 +86,13 @@ public sealed record ScreenOptions
         if (type == "visualization" && existing.Any(s => s.IsVisualization))
             throw new InvalidOperationException("This display already has a visualization screen.");
         var name = AvailableDefaultName(existing);
-        if (type == "visualization")
+        if (type is "visualization" or "capture" or "homeAssistant")
         {
-            name = "gforce";
+            var stem = type switch { "capture" => "capture", "homeAssistant" => "homeassistant", _ => "gforce" };
+            name = stem;
             int suffix = 2;
             while (existing.Any(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(s.DefaultName, name, StringComparison.OrdinalIgnoreCase))) name = "gforce" + suffix++;
+                string.Equals(s.DefaultName, name, StringComparison.OrdinalIgnoreCase))) name = stem + suffix++;
         }
         return new()
         {

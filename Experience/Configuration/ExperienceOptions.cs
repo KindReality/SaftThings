@@ -2,6 +2,7 @@ namespace Experience;
 
 public sealed record ExperienceOptions : PhotoBooth.Networking.BroadcastOptions
 {
+    public PhotoBooth.Networking.ExternalDeviceOptions[] ExternalDevices { get; init; } = [];
     public int InventoryPort { get; init; } = 54245;
     public int ConfigurationVersion { get; init; } = ConfigurationSchema.CurrentVersion;
     public string? DefaultDisplayName
@@ -52,13 +53,24 @@ public sealed record ExperienceOptions : PhotoBooth.Networking.BroadcastOptions
     public string VideoDirectory { get; init; } = "Media";
     public string AudioDirectory { get; init; } = "Media";
     public LocalControllerOptions LocalController { get; init; } = new();
+    public bool ControllerSupervisionEnabled { get; init; } = true;
     public PointOptions Points { get; init; } = new();
     public VisualizationOptions Visualization { get; init; } = new();
+    public HomeAssistantOptions HomeAssistant { get; init; } = new();
+    public CaptureOptions Capture { get; init; } = new();
     public YouTubeOptions YouTube { get; init; } = new();
+    public SpotifyOptions Spotify { get; init; } = new();
     public BlackKeyOptions BlackKey { get; init; } = new();
 
     public void Validate()
     {
+        PhotoBooth.Networking.ExternalDeviceOptions.Validate(ExternalDevices);
+        if (Spotify is null) throw new ArgumentException("Spotify settings cannot be null.");
+        Spotify.Validate();
+        if (HomeAssistant is null) throw new ArgumentException("HomeAssistant settings cannot be null.");
+        HomeAssistant.Validate();
+        if (Capture is null) throw new ArgumentException("Capture settings cannot be null.");
+        Capture.Validate();
         if (YouTube is null) throw new ArgumentException("YouTube settings cannot be null.");
         YouTube.Validate();
         if (RendererRecovery is null) throw new ArgumentException("RendererRecovery must be an object.");
@@ -87,6 +99,10 @@ public sealed record ExperienceOptions : PhotoBooth.Networking.BroadcastOptions
         }
         if (DisplayScreens.Values.Where(screens => screens is not null).Sum(screens => screens.Count(s => s?.IsVisualization == true)) > 1)
             throw new ArgumentException("Only one fullscreen visualization screen is supported per Experience instance.");
+        if (DisplayScreens.Values.Sum(s => s?.Count(screen => screen?.IsCapture == true) ?? 0) > 1) throw new ArgumentException("Only one capture background is supported per Experience instance.");
+        var homeAssistantScreens = DisplayScreens.Values.Sum(s => s?.Count(screen => screen?.IsHomeAssistant == true) ?? 0);
+        if (homeAssistantScreens > 1) throw new ArgumentException("Only one Home Assistant background is supported per Experience instance.");
+        if (homeAssistantScreens > 0 && HomeAssistant.DashboardUrl.Length == 0) throw new ArgumentException("Set HomeAssistant.DashboardUrl before adding its background.");
         var configuredDisplays = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var display in DisplayScreens)
         {
@@ -107,8 +123,8 @@ public sealed record ExperienceOptions : PhotoBooth.Networking.BroadcastOptions
                     if (!screen.IsVideo) throw new ArgumentException("MediaFile bindings belong only to video/image screens.");
                 }
                 if (screen.DefaultName is not null) ScreenOptions.ValidateName(screen.DefaultName);
-                if (screen.Type is not ("video" or "mat" or "visualization" or "fastled" or "background"))
-                    throw new ArgumentException("Screen type must be video, mat, visualization, fastled or background.");
+                if (screen.Type is not ("video" or "mat" or "visualization" or "capture" or "homeAssistant" or "fastled" or "background"))
+                    throw new ArgumentException("Screen type must be video, mat, visualization, capture, homeAssistant, fastled or background.");
                 if (screen.IsNegative && !screen.IsMat)
                     throw new ArgumentException("Only mat screens support IsNegative.");
                 if (screen.Framing is null) throw new ArgumentException("Screen framing cannot be null.");

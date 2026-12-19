@@ -11,7 +11,7 @@ internal sealed class UdpExperienceListener : IAsyncDisposable
     internal int Port => _listener.Port;
 
     public UdpExperienceListener(Dispatcher dispatcher, Func<ExperienceOptions> options,
-        Action<ExperienceRequest> received, Action<BroadcastEnvelope>? eventReceived = null, Action? discovered = null)
+        Action<ExperienceRequest> received, Action<BroadcastEnvelope>? eventReceived = null, Action? discovered = null, Action<BroadcastEnvelope>? deviceReceived = null)
     {
         _listener = new(() => options(), async (message, token) =>
         {
@@ -36,6 +36,17 @@ internal sealed class UdpExperienceListener : IAsyncDisposable
                         message.HopCount
                     }, message.RequestId);
                     eventReceived?.Invoke(message);
+                }, DispatcherPriority.Normal, token);
+                return;
+            }
+            if (ExternalDeviceCommand.IsDevice(message.Body))
+            {
+                if (message.Device == "*" || !message.Targets(options().EffectiveDeviceName) || message.IsExpired(DateTimeOffset.UtcNow)) return;
+                // The device worker validates the payload and emits correlated failures, including malformed commands.
+                await dispatcher.InvokeAsync(() =>
+                {
+                    if (!token.IsCancellationRequested && message.Targets(options().EffectiveDeviceName) && !message.IsExpired(DateTimeOffset.UtcNow))
+                        deviceReceived?.Invoke(message);
                 }, DispatcherPriority.Normal, token);
                 return;
             }

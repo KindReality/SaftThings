@@ -5,7 +5,7 @@ param(
     [string]$Source = [Environment]::MachineName,
     [string]$BroadcastAddress = '255.255.255.255',
     [string]$InterfaceAddress,
-    [ValidateRange(1,65535)][int]$Port = 54242,
+    [ValidateRange(1,65535)][int]$Port = 42000,
     [hashtable]$Data = @{}
 )
 $ErrorActionPreference = 'Stop'

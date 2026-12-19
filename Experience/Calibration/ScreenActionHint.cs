@@ -21,7 +21,8 @@ internal static class ScreenActionHint
         _ => throw new ArgumentException("This screen type does not have an action HUD.", nameof(type))
     };
     internal static string TextFor(string type) => string.Join("\n", Groups(type).Select(group => group.Heading + "\n" + group.Body));
-    internal static (byte[] Pixels, int Width, int Height) Create(int width, int height, string type = "video")
+    internal static Size Measure(int width,int height,string type) {var data=Create(width,height,type,renderPixels:false);return new(data.Width,data.Height);}
+    internal static (byte[] Pixels, int Width, int Height) Create(int width, int height, string type = "video", bool renderPixels=true)
     {
         using var measure = new Bitmap(1,1);
         using var canvas = Graphics.FromImage(measure);
@@ -45,6 +46,7 @@ internal static class ScreenActionHint
             rowHeight = Math.Max(rowHeight, blockHeight);
         }
         var size = new Size(Math.Min(Math.Max(1,width-20),contentWidth+paddingX*2), y+rowHeight+paddingY*2);
+        if(!renderPixels) return ([],size.Width,size.Height);
         using var bitmap = new Bitmap(size.Width,size.Height,PixelFormat.Format32bppArgb);
         using(var graphics=Graphics.FromImage(bitmap))
         using(var background=new SolidBrush(Color.FromArgb(190,8,20,36)))

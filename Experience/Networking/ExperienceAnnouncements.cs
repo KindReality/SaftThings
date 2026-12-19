@@ -14,18 +14,19 @@ internal sealed class ExperienceAnnouncements(Func<ExperienceOptions> options) :
     private Task _loop = Task.CompletedTask;
     private bool _started;
     private volatile string? _failure;
-    public void Publish(IEnumerable<MainWindow> windows, ScreenMediaCatalog catalog, AudioOutput[] audio, string? defaultId)
+    public void Publish(IEnumerable<MainWindow> windows, ScreenMediaCatalog catalog, AudioOutput[] audio, string? defaultId, ExternalDeviceCapability[]? externalDevices = null)
     {
         var settings = options();
         var active = windows.ToDictionary(w => w.DisplayName, w => w.State != RendererState.Failed, StringComparer.OrdinalIgnoreCase);
         var inventory = new ExperienceInventory
         {
             InstanceId = _instance, DeviceName = settings.EffectiveDeviceName, Hostname = Environment.MachineName,
+            ExternalDevices = externalDevices ?? [],
             Screens = settings.DisplayScreens.SelectMany(d => d.Value.Select(s => new ExperienceScreen
             {
                 Id = s.Id, Name = s.Name, Display = d.Key,
                 DisplayLabel = settings.DisplayAliases.FirstOrDefault(a => a.Value.Equals(d.Key, StringComparison.OrdinalIgnoreCase)).Key ?? d.Key,
-                Kind = s.Type, Roles = s.Roles, Available = active.GetValueOrDefault(d.Key) && System.Windows.Forms.Screen.AllScreens.Any(display => display.DeviceName.Equals(d.Key, StringComparison.OrdinalIgnoreCase)),
+                Kind = s.IsCapture || s.IsHomeAssistant ? "background" : s.Type, Roles = s.Roles, Available = active.GetValueOrDefault(d.Key) && System.Windows.Forms.Screen.AllScreens.Any(display => display.DeviceName.Equals(d.Key, StringComparison.OrdinalIgnoreCase)),
                 MediaBound = s.IsVideo && catalog.Match(s) is not null
             })).ToArray(),
             Speakers = audio.Select(d => new ExperienceSpeaker { Id = d.Id, Name = d.Name, Channels = d.Channels, Default = d.Id == defaultId, Roles = AudioDeviceOptions.RolesFor(d, settings) }).ToArray(),

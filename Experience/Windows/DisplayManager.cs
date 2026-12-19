@@ -13,23 +13,47 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
     internal RenderHealth[] RendererHealth => Volatile.Read(ref _healthWindows).Select(w => w.RendererHealth).OfType<RenderHealth>().ToArray();
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly VisualizationManager _visualizations = new();
+    private readonly CaptureManager _captures = new();
+    private readonly HomeAssistantManager _homeAssistant = new();
     private readonly LedOutputManager _leds = new();
-    internal LedOutputManager LedOutput => _leds;
-    internal async Task SuppressVisualizationAsync(string display, bool suppressed, CancellationToken cancellation)
+    internal async Task AllowConfiguredBackgroundAsync(string display)
     {
+        await _homeAssistant.SuppressAsync(display, false);
+        await _captures.SuppressAsync(display, false);
+        await _visualizations.SuppressAsync(display, false);
+        Refresh();
+    }
+    internal LedOutputManager LedOutput => _leds;
+    internal void ShowSpotifyVisualization(string? display, bool spotifyInFront)
+    {
+        _visualizations.SpotifyDisplay = display;
+        _visualizations.SpotifyInFront = spotifyInFront;
+        Refresh();
+    }
+    internal void YieldToExternalPlayer(string? display)
+    {
+        foreach (var (name, window) in _windows)
+            window.SetExternalPlayerVisible(string.Equals(name, display, StringComparison.OrdinalIgnoreCase));
+    }
+    internal async Task SuppressBackgroundSourceAsync(string display, bool suppressed, CancellationToken cancellation)
+    {
+        await _homeAssistant.SuppressAsync(display, suppressed).WaitAsync(cancellation);
+        await _captures.SuppressAsync(display, suppressed).WaitAsync(cancellation);
         await _visualizations.SuppressAsync(display, suppressed).WaitAsync(cancellation);
         if (suppressed) return;
         var deadline = DateTimeOffset.UtcNow.AddSeconds(35);
-        while (_options.ScreensFor(display).Any(s => s.IsVisualization))
+        while (_options.ScreensFor(display).Any(s => s.IsBackgroundSource))
         {
             cancellation.ThrowIfCancellationRequested(); Refresh();
-            if (_visualizations.Ready(display)) return;
-            if (DateTimeOffset.UtcNow >= deadline) throw new TimeoutException("G-Force did not become ready while restoring the background.");
+            if (_visualizations.Ready(display) || _captures.Ready(display) || _homeAssistant.Ready(display)) return;
+            if (DateTimeOffset.UtcNow >= deadline) throw new TimeoutException("The background source did not become ready while restoring the background.");
             await Task.Delay(100, cancellation);
         }
     }
     private void UpdateLeds() => _leds.Update(_windows.Values.SelectMany(w=>w.LedScreens));
     internal int[] VisualizationProcessIds => _visualizations.ProcessIds;
+    internal HomeAssistantHealth HomeAssistantHealth => _homeAssistant.Health;
+    internal CaptureHealth[] CaptureHealth => _captures.Snapshot;
     internal Task ControlVisualizationAsync(ExperienceRequest request, ExperienceOptions options, CancellationToken token) => _visualizations.ExecuteAsync(request, options, token);
     private ExperienceOptions _options = new();
     private ScreenMediaCatalog _mediaCatalog = ScreenMediaCatalog.Empty;
@@ -39,6 +63,8 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
     {
         if (_standby == standby) return;
         _standby = standby;
+        _homeAssistant.SetStandby(standby);
+        _captures.SetStandby(standby);
         _visualizations.SetStandby(standby);
         foreach (var window in _windows.Values) window.SetStandby(standby);
         if (!standby) _visualizations.Refresh(_options, _windows.Values);
@@ -144,6 +170,8 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
         foreach (var window in _windows.Values)
             window.RefreshDisplay();
         _visualizations.Refresh(_options, _windows.Values);
+        _captures.Refresh(_options, _windows.Values);
+        _homeAssistant.Refresh(_options, _windows.Values);
         UpdateLeds();
         var aliases = _options.DisplayAliases.Select(a => new
         {
@@ -198,6 +226,8 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
         _timer.Stop();
         SystemEvents.DisplaySettingsChanged -= DisplaySettingsChanged;
         await _leds.DisposeAsync();
+        await _homeAssistant.DisposeAsync();
+        await _captures.DisposeAsync();
         await _visualizations.DisposeAsync();
         await Task.WhenAll(_windows.Values.Select(window => window.ShutdownWindowAsync()));
         _windows.Clear();

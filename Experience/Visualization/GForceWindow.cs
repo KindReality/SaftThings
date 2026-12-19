@@ -61,6 +61,15 @@ internal static class GForceWindow
         }
     }
     internal static bool Place(nint window, int x, int y, int width, int height) => SetWindowPos(window, 0, x, y, width, height, 0x4014);
+    internal static void PlaceBorderless(nint window, System.Drawing.Rectangle bounds)
+    {
+        const int styleIndex = -16;
+        const int chrome = 0x00C40000; // Caption and sizing frame.
+        var style = GetWindowLong(window, styleIndex);
+        if ((style & chrome) != 0)
+            SetWindowLong(window, styleIndex, style & ~chrome);
+        SetWindowPos(window, new nint(-1), bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x4030);
+    }
     internal static void Behind(nint window, nint surface)
     {
         if (GetWindow(window, 3) != surface)
@@ -91,5 +100,7 @@ internal static class GForceWindow
     [DllImport("user32.dll")] private static extern bool SetKeyboardState(byte[] state);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint SendMessageTimeout(nint h, uint message, nuint w, nint l, uint flags, uint timeout, out nuint result);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(nint h, nint after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(nint h, int index);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW")] private static extern int SetWindowLong(nint h, int index, int value);
     [DllImport("user32.dll")] private static extern bool PostMessage(nint h, uint message, nint w, nint l);
 }

@@ -9,8 +9,8 @@ public record BroadcastOptions
     public string? DeviceName { get; init; }
     // UdpPort is accepted only by legacy callers; new deployments use separate destination ports.
     public int? UdpPort { get; init; }
-    public int UdpEventsPort { get; init; } = 54242;
-    public int UdpCommandsPort { get; init; } = 54243;
+    public int UdpEventsPort { get; init; } = 42000;
+    public int UdpCommandsPort { get; init; } = 42001;
     public int PortFor(string type) => UdpPort ?? (type == "event" ? UdpEventsPort : UdpCommandsPort);
     public string UdpBroadcastAddress { get; init; } = "255.255.255.255";
     public string? UdpInterfaceAddress { get; init; }

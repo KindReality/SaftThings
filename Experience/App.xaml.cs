@@ -7,6 +7,7 @@ public partial class App : System.Windows.Application
     private Task? _shutdown;
     private PhotoBooth.Updates.BuildUpdateMonitor? _updates;
     private RendererStallRecovery? _stallRecovery;
+    private PhotoBooth.Windows.CompanionProcessMonitor? _controller;
     private PhotoBooth.Configuration.ConfigurationReplica? _configurationReplica;
     protected override void OnStartup(System.Windows.StartupEventArgs e)
     {
@@ -69,8 +70,15 @@ public partial class App : System.Windows.Application
         try
         {
             _host.Start();
+            _controller = new("Controller", () => _host.ControllerSupervisionEnabled,
+                (name, text) => PhotoBooth.Diagnostics.Telemetry.Info(name, new { Message = text }),
+                (name, error) => PhotoBooth.Diagnostics.Telemetry.Error(name, error));
             _configurationReplica = new(configurationPath, MachineConfiguration.Resolve(), json => ExperienceOptions.Parse(json));
-            _updates = new PhotoBooth.Updates.BuildUpdateMonitor("Experience", PhotoBooth.Configuration.MachineConfigurationFiles.ApplicationDirectory("Experience")) { DeferAutomaticRestart = () => _host.InStandby };
+            var sharedRelease = PhotoBooth.Configuration.MachineConfigurationFiles.ApplicationDirectory("Experience");
+            var machineRelease = sharedRelease + "." + Environment.MachineName;
+            var updateSource = System.IO.File.Exists(System.IO.Path.Combine(machineRelease, "build-manifest.sha256"))
+                ? machineRelease : sharedRelease;
+            _updates = new PhotoBooth.Updates.BuildUpdateMonitor("Experience", updateSource) { DeferAutomaticRestart = () => _host.InStandby };
             _stallRecovery = new(() => _host.RendererHealth, () => _host.RecoveryOptions, () => _updates.RequestRestart());
             _updates.ManualRestartFailed += _ => _stallRecovery?.RestartFailed();
             _updates.ManualRestartFailed += reason => Dispatcher.BeginInvoke(new Action(() => _host?.ReportRestartFailure(reason)));
@@ -88,6 +96,7 @@ public partial class App : System.Windows.Application
         _stallRecovery?.Dispose();
         try
         {
+            if (_controller is not null) await _controller.DisposeAsync();
             if (_configurationReplica is not null) await _configurationReplica.DisposeAsync();
             if (_updates is not null) await _updates.StopAsync(cancelPendingRestart);
             if (_host is not null)

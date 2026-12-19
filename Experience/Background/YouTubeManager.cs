@@ -21,7 +21,8 @@ internal sealed class YouTubeManager(
     Func<string, bool, CancellationToken, Task> suppressVisualization,
     Action<ExperienceRequest, string, string> report,
     Action<ExperienceRequest, string, string, CommandPriority> rejected,
-    Func<ExperienceRequest, YouTubeOptions, string, IYouTubePlayer>? createPlayer = null) : IAsyncDisposable
+    Func<ExperienceRequest, YouTubeOptions, string, IYouTubePlayer>? createPlayer = null,
+    Action<ExperienceRequest, Exception>? playbackFailed = null) : IAsyncDisposable
 {
     private sealed class Slot(IBackgroundSurface surface)
     {
@@ -109,6 +110,7 @@ internal sealed class YouTubeManager(
             Telemetry.Info("BackgroundSourceFadeOut", new { slot.Surface.DisplayName, request.Value, Seconds = settings.TransitionOutSeconds }, request.RequestId);
             await slot.Surface.FadeAsync(true, settings.TransitionOutSeconds, token);
             token.ThrowIfCancellationRequested();
+            Telemetry.Info("BackgroundSourceCovered", new { slot.Surface.DisplayName }, request.RequestId);
             if (slot.Player is not null) { await slot.Player.DisposeAsync(); slot.Player = null; }
             slot.Ready = false;
             if (request.IsStop)
@@ -123,6 +125,7 @@ internal sealed class YouTubeManager(
             await prepareMask(slot.Surface.DisplayName, token);
             await suppressVisualization(slot.Surface.DisplayName, true, token);
             token.ThrowIfCancellationRequested();
+            Telemetry.Info("YouTubePlayerStarting", new { slot.Surface.DisplayName, request.Value }, request.RequestId);
             slot.Player = (createPlayer ?? ((r, o, d) => new YouTubePlayer(r, o, d)))(request, settings.YouTube, slot.Surface.DisplayName);
             slot.Player.Update(slot.Request!.Loop, slot.Request.Mute, slot.Request.VolumePercent);
             slot.Player.SetPaused(slot.Paused);
@@ -142,6 +145,7 @@ internal sealed class YouTubeManager(
         catch (Exception ex)
         {
             Telemetry.Error("YouTubePlaybackFailed", ex, new { slot.Surface.DisplayName, request.Value }, request.RequestId);
+            playbackFailed?.Invoke(request, ex);
             report(request, slot.Surface.DisplayName, "youtube.failed");
             // Keep the background black after an error. A later play, stop or
             // explicit fade-in command can recover without flashing browser setup.
@@ -155,6 +159,22 @@ internal sealed class YouTubeManager(
             if (ReferenceEquals(slot.Change, change)) slot.Change = null;
             change.Dispose();
         }
+    }
+    internal bool Owns(string display, string requestId)
+        => _slots.TryGetValue(display, out var slot) && slot.Request?.RequestId == requestId;
+    internal bool Active(string display) => _slots.TryGetValue(display, out var slot) && slot.Request is not null;
+    internal async Task ReleaseAsync(string display, CancellationToken cancellation)
+    {
+        if (!_slots.TryGetValue(display, out var slot)) return;
+        slot.Change?.Cancel(); slot.Change = null; slot.Request = null; slot.Ready = false;
+        await slot.Gate.WaitAsync(cancellation);
+        try
+        {
+            // A newer command arriving during cleanup owns the next source change.
+            if (slot.Change is not null || slot.Request is not null) return;
+            if (slot.Player is { } player) { slot.Player = null; await player.DisposeAsync(); }
+        }
+        finally { slot.Gate.Release(); }
     }
     internal void Refresh()
     {

@@ -115,6 +115,8 @@ internal sealed class PointConfigurationStore(string path)
         }
         if (!root.ContainsKey("Visualization")) { root["Visualization"] = defaults["Visualization"]?.DeepClone(); changed = true; }
         if (!root.ContainsKey("YouTube")) { root["YouTube"] = defaults["YouTube"]?.DeepClone(); changed = true; }
+        if (!root.ContainsKey("HomeAssistant")) { root["HomeAssistant"] = defaults["HomeAssistant"]?.DeepClone(); changed = true; }
+        if (!root.ContainsKey("Capture")) { root["Capture"] = defaults["Capture"]?.DeepClone(); changed = true; }
         if (root["Visualization"] is JsonObject visualization)
             foreach (var field in defaults["Visualization"]!.AsObject())
                 if (!visualization.ContainsKey(field.Key)) { visualization[field.Key] = field.Value?.DeepClone(); changed = true; }
@@ -217,7 +219,7 @@ internal sealed class PointConfigurationStore(string path)
         ConfigurationSchema.Upgrade(root);
         var current = ExperienceOptions.Parse(root.ToJsonString());
         if (!transparent)
-            foreach (var visual in current.ScreensFor(display).Where(s => s.IsVisualization)) visual.RequireEditable();
+            foreach (var visual in current.ScreensFor(display).Where(s => s.IsBackgroundSource)) visual.RequireEditable();
         var key = DisplayBackground.KeyFor(display, current) ?? display;
         if (root["DisplayBackgrounds"] is not JsonObject backgrounds)
         {
@@ -234,13 +236,13 @@ internal sealed class PointConfigurationStore(string path)
             DisplayBackground.Parse(color);
         background["BackgroundColor"] = color ?? settings.BackgroundColor;
         background["IsTransparent"] = transparent;
-        // Stop G-Force while retaining the global mask for later background sources.
+        // Stop the configured background source while retaining the global mask for later background sources.
         if (!transparent && root["DisplayScreens"] is JsonObject displays)
         {
             var displayKey = current.DisplayScreens.Keys.FirstOrDefault(d => d.Equals(display, StringComparison.OrdinalIgnoreCase));
             if (displayKey is not null && displays[displayKey] is JsonArray screens)
                 for (int i = screens.Count - 1; i >= 0; i--)
-                    if (screens[i]?["Type"]?.GetValue<string>() == "visualization") screens[i]!["Type"] = "background";
+                    if (screens[i]?["Type"]?.GetValue<string>() is "visualization" or "capture" or "homeAssistant") screens[i]!["Type"] = "background";
         }
         return true;
     }), cancellation);
@@ -407,10 +409,15 @@ internal sealed class PointConfigurationStore(string path)
                 throw new PointEditConflictException();
             if (type == "visualization" && current.DisplayScreens.Values.SelectMany(s => s).Any(s => s.IsVisualization))
                 throw new InvalidOperationException("Delete the existing visualization before creating one on another display.");
-            if (type == "visualization" && current.ScreensFor(display).FirstOrDefault(s => s.IsBackgroundMask) is { } existingMask)
+            if (type == "capture" && current.DisplayScreens.Values.SelectMany(s => s).Any(s => s.IsCapture))
+                throw new InvalidOperationException("Delete the existing capture background before creating another.");
+            if (type == "homeAssistant" && current.DisplayScreens.Values.SelectMany(s => s).Any(s => s.IsHomeAssistant))
+                throw new InvalidOperationException("Delete the existing Home Assistant background before creating another.");
+            if (type is "visualization" or "capture" or "homeAssistant" && current.ScreensFor(display).FirstOrDefault(s => s.IsBackgroundMask) is { } existingMask)
             {
                 existingMask.RequireEditable();
-                added = existingMask with { Type = "visualization" };
+                var sourceName = ScreenOptions.AvailableMediaName(type switch { "capture" => "capture", "homeAssistant" => "homeassistant", _ => "gforce" }, current.ScreensFor(display).Where(s => s.Id != existingMask.Id));
+                added = existingMask with { Type = type, Name = sourceName, DefaultName = sourceName };
                 var index = current.ScreensFor(display).ToList().FindIndex(s => s.Id == existingMask.Id);
                 screens[index] = JsonSerializer.SerializeToNode(added);
                 return true;
@@ -470,7 +477,7 @@ internal sealed class PointConfigurationStore(string path)
         var screen = current.ScreensFor(display).Single(screen => screen.Id == screenId);
         screen.RequireEditable();
         if (screen.IsBackgroundMask) return false;
-        var backgroundMask = screens.OfType<JsonObject>().FirstOrDefault(screen => screen["Type"]?.GetValue<string>() is "visualization" or "background");
+        var backgroundMask = screens.OfType<JsonObject>().FirstOrDefault(screen => screen["Type"]?.GetValue<string>() is "visualization" or "capture" or "homeAssistant" or "background");
         var changed = false;
         if (backgroundMask is not null && screens[0] != backgroundMask)
         {

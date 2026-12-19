@@ -26,7 +26,7 @@ internal static class ScreenChecks
             Check(options.DefaultDisplayName == "Projector" && options.DisplayAliases["Projector"] == "DISPLAY1", "Display rename lost aliases/defaults.");
             Check(options.ScreensFor("DISPLAY1").Single().Name == "screen1" && options.PointsFor("DISPLAY1").TopLeft.X == .1, "Legacy keystone did not become screen1.");
             Check(options.DisplayBackgrounds["DISPLAY1"].IsTransparent && options.DisplayBackgrounds["DISPLAY1"].BackgroundColor == "#123456", "Migration lost transparency/color.");
-            Check(options.UdpEventsPort == 54242 && options.UdpCommandsPort == 54243, "Hitchhiker ports were not migrated.");
+            Check(options.UdpEventsPort == 42000 && options.UdpCommandsPort == 42001, "Hitchhiker ports were not migrated.");
             var root = JsonNode.Parse(File.ReadAllText(path))!;
             Check(root["MonitorAliases"] is null && root["MonitorBackgrounds"] is null && root["DisplayKeystones"] is null && root["Custom"]!.GetValue<int>() == 17, "Migration left legacy fields or lost custom fields.");
             var second = await store.AddScreenAsync("DISPLAY1");
@@ -142,7 +142,7 @@ internal static class ScreenChecks
                 throw new Exception("Separate ports did not dispatch both message types.");
             await Task.Delay(10);
         }
-        Check(options.PortFor("event") == 54242 && options.PortFor("command") == 54243, "Sender uses wrong destination ports.");
+        Check(options.PortFor("event") == 42000 && options.PortFor("command") == 42001, "Sender uses wrong destination ports.");
     }
     private static async Task NativeSelection(string path)
     {

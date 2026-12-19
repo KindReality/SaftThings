@@ -4,7 +4,7 @@ function Get-SaftNetworkRules([string]$Application, [string]$RuntimePath) {
     $prefix = 'HomeTechnologies.'+$Application
     $common = @{Profile=@('Private','Public');RemoteAddress='LocalSubnet'}
     @(
-        @{Name=$prefix+'.UDP';Display='SaftThings '+$Application+' events, commands and WLED discovery';Protocol='UDP';Ports=@('54242','54243','5353');Program=$RuntimePath;Profile=$common.Profile},
+        @{Name=$prefix+'.UDP';Display='SaftThings '+$Application+' events, commands and WLED discovery';Protocol='UDP';Ports=@('42000','42001','5353');Program=$RuntimePath;Profile=$common.Profile},
         @{Name=$prefix+$(if ($Application -eq 'Controller') {'.Definitions'} else {'.Inventory'});Display='SaftThings '+$Application+' shared definitions and inventory';Protocol='TCP';Ports=@($(if ($Application -eq 'Controller') {'54244'} else {'54245'}));Program=$RuntimePath;Profile=$common.Profile}
     )
     if ($Application -eq 'Controller') {

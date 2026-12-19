@@ -1,7 +1,5 @@
-using System.Diagnostics;
 using System.Drawing;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -33,14 +31,12 @@ internal sealed class YouTubePlayer : IYouTubePlayer
     private readonly BackgroundPageServer _server;
     private readonly string _route = "/" + Guid.NewGuid().ToString("N") + "/";
     private readonly string _page;
-    private readonly Process _browser;
-    private readonly BackgroundProcessJob _job;
-    private readonly FileStream _profileLock;
+    private readonly BackgroundBrowser _browser;
     private bool _disposed;
     private bool _paused, _standby;
     private double _position;
     internal double PositionSeconds => Volatile.Read(ref _position);
-    internal int ProcessId => _browser.Id;
+    internal int ProcessId => _browser.ProcessId;
     public string Status => _status;
     public bool HasExited => _disposed || _browser.HasExited;
 
@@ -52,38 +48,13 @@ internal sealed class YouTubePlayer : IYouTubePlayer
         _page = video.Page(_server.Origin, _route, request.Mute, request.Loop, (int)request.VolumePercent);
         try
         {
-            _job = new();
             var root = string.IsNullOrWhiteSpace(options.BrowserProfileDirectory) ? Path.Combine(ApplicationPaths.DataRoot(), "YouTube", "BrowserProfiles") : Path.GetFullPath(Environment.ExpandEnvironmentVariables(options.BrowserProfileDirectory));
             var name = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(display.ToUpperInvariant())))[..16];
-            var profile = Path.Combine(root, name); Directory.CreateDirectory(profile);
-            _profileLock = new(Path.Combine(profile, ".saft-player.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-            var executable = Executable(options);
-            var start = new ProcessStartInfo(executable) { UseShellExecute = false };
-            // Playback commands explicitly request unattended playback, including sound.
-            // This applies only to our dedicated process/profile, never the user's browser.
-            foreach (var argument in new[] { "--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check", "--disable-background-mode", "--autoplay-policy=no-user-gesture-required",
-                "--disable-backgrounding-occluded-windows", "--disable-features=CalculateNativeWinOcclusion", "--start-fullscreen", "--app=" + _server.Origin + _route }) start.ArgumentList.Add(argument);
-            _browser = Process.Start(start) ?? throw new InvalidOperationException("The YouTube browser did not start.");
-            try { _job.Assign(_browser); }
-            catch { try { _browser.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } _browser.Dispose(); throw; }
+            _browser = new(options.ExecutablePath, Path.Combine(root, name), _server.Origin + _route);
         }
-        catch { _job?.Dispose(); _profileLock?.Dispose(); _ = _server.DisposeAsync(); throw; }
+        catch { _ = _server.DisposeAsync(); throw; }
     }
-    internal static string Executable(YouTubeOptions options)
-    {
-        if (!string.IsNullOrWhiteSpace(options.ExecutablePath))
-        {
-            var path = Path.GetFullPath(Environment.ExpandEnvironmentVariables(options.ExecutablePath));
-            return File.Exists(path) ? path : throw new FileNotFoundException("Configured YouTube browser is unavailable.", path);
-        }
-        foreach (var folder in new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86 })
-            foreach (var relative in new[] { "Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe" })
-            {
-                var path = Path.Combine(Environment.GetFolderPath(folder), relative.Replace('/', Path.DirectorySeparatorChar));
-                if (File.Exists(path)) return path;
-            }
-        throw new FileNotFoundException("Install Google Chrome or Microsoft Edge, or configure YouTube.ExecutablePath.");
-    }
+    internal static string Executable(YouTubeOptions options) => BackgroundBrowser.Executable(options.ExecutablePath);
     private (string, byte[]) Respond(Uri uri)
     {
         if (uri.AbsolutePath == _route) return ("text/html", Encoding.UTF8.GetBytes(_page));
@@ -126,43 +97,14 @@ internal sealed class YouTubePlayer : IYouTubePlayer
     public void SetStandby(bool standby)
     {
         _standby = standby; _settings = _settings with { Paused = _paused || _standby };
-        var window = Window(); if (window != 0 && standby) ShowWindowAsync(window, 6);
+        _browser.SetStandby(standby);
     }
-    public void Place(Rectangle bounds, nint experience)
-    {
-        if (_standby) return;
-        var window = Window(); if (window == 0) return;
-        var style = GetWindowLongPtr(window, -16).ToInt64();
-        SetWindowLongPtr(window, -16, (nint)(style & ~(0x00C00000L | 0x00040000L | 0x00800000L)));
-        ShowWindowAsync(window, 4);
-        SetWindowPos(window, experience, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x4010);
-    }
-    private nint Window()
-    {
-        if (HasExited) return 0;
-        nint result = 0;
-        EnumWindows((window, _) => { GetWindowThreadProcessId(window, out var pid); if (pid == _browser.Id && IsWindowVisible(window)) { result = window; return false; } return true; }, 0);
-        return result;
-    }
+    public void Place(Rectangle bounds, nint experience) => _browser.Place(bounds, experience);
     public async ValueTask DisposeAsync()
     {
         if (_disposed) return;
-        var window = Window(); if (window != 0) PostMessage(window, 0x10, 0, 0);
-        try
-        {
-            if (!_browser.HasExited)
-                try { await _browser.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); }
-                catch (TimeoutException) { if (!_browser.HasExited) _browser.Kill(entireProcessTree: true); }
-        }
-        finally { _disposed = true; _job.Dispose(); _browser.Dispose(); await _server.DisposeAsync(); _profileLock.Dispose(); }
+        _disposed = true;
+        try { await _browser.DisposeAsync(); }
+        finally { await _server.DisposeAsync(); }
     }
-    private delegate bool Callback(nint window, nint state);
-    [DllImport("user32.dll")] private static extern bool EnumWindows(Callback callback, nint state);
-    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint pid);
-    [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint window);
-    [DllImport("user32.dll")] private static extern nint GetWindowLongPtr(nint window, int index);
-    [DllImport("user32.dll")] private static extern nint SetWindowLongPtr(nint window, int index, nint value);
-    [DllImport("user32.dll")] private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
-    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(nint window, int command);
-    [DllImport("user32.dll")] private static extern bool PostMessage(nint window, uint message, nint w, nint l);
 }

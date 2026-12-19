@@ -2,7 +2,7 @@ param(
     [Alias('ComputerName')][string]$BroadcastAddress = '255.255.255.255',
     [string]$InterfaceAddress,
     [string]$Device = [Environment]::MachineName,
-    [ValidateRange(1,65535)][int]$Port = 54243,
+    [ValidateRange(1,65535)][int]$Port = 42001,
     [ValidateSet('video', 'audio', 'youtube', 'background')][string]$Experience = 'video',
     [ValidateSet('play', 'pause', 'resume', 'stop', 'restart', 'fadeIn', 'fadeOut')][string]$Command = 'play',
     [ValidateRange(0,86400)][double]$DurationSeconds,

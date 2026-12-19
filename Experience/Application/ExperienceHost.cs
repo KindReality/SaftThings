@@ -1,11 +1,12 @@
 using System.IO;
 using System.Windows.Threading;
 using PhotoBooth.Diagnostics;
+using PhotoBooth.Networking;
 
 namespace Experience;
 
 // Composition and routing only. Each service owns its events, timers, tasks, and cleanup.
-internal sealed class ExperienceHost : IAsyncDisposable
+internal sealed partial class ExperienceHost : IAsyncDisposable
 {
     private readonly ConfigurationService _configuration;
     private readonly DisplayManager _displays;
@@ -18,6 +19,8 @@ internal sealed class ExperienceHost : IAsyncDisposable
     private readonly ExperienceAnnouncements _announcements;
     private readonly PlaybackPriorityEvents _priorityEvents;
     private readonly YouTubeManager _youtube;
+    private readonly SpotifyMonitor _spotify;
+    private readonly ExternalDeviceManager _externalDevices;
     private AudioOutput[] _inventoryAudio = [];
     private string? _defaultAudioId;
     private readonly LocalControllerConnection _localController;
@@ -41,6 +44,7 @@ internal sealed class ExperienceHost : IAsyncDisposable
         _modeNotice.Suspended = standby;
         _audio.SetPaused(standby);
         _youtube.SetStandby(standby);
+        if(standby && _streaming is not null)_tasks.Run(token=>_streaming.StopAsync(token), "Pause retained streaming providers for standby");
         _displays.SetStandby(standby);
         if (!standby) _configurationShortcut.SwitchTo("Controller");
         if (standby) _modeNotice.Hide();
@@ -216,6 +220,11 @@ internal sealed class ExperienceHost : IAsyncDisposable
             PhotoBooth.Networking.PerspectiveSelection? perspective = null;
             string? name = null;
             var roles = "";
+            if (type == "homeAssistant" && string.IsNullOrWhiteSpace(_options.HomeAssistant.DashboardUrl))
+            {
+                _modeNotice.Display("Set HomeAssistant.DashboardUrl in this computer's Experience configuration first.", true, display: window.DisplayName);
+                return;
+            }
             if (type == "visualization" && _options.DisplayScreens.Values.SelectMany(s => s).Any(s => s.IsVisualization))
             {
                 _modeNotice.Display("Only one visualization is supported. Delete the existing one first.", display: window.DisplayName);
@@ -242,8 +251,10 @@ internal sealed class ExperienceHost : IAsyncDisposable
                 if (result != System.Windows.Forms.DialogResult.OK || type == "fastled" && picker.Selection is null) return;
                 perspective = picker.Selection;
             }
+            if (type is "capture" or "visualization" or "homeAssistant") await _youtube.ReleaseAsync(window.DisplayName, token);
             var created = await _configuration.Store.AddScreenAsync(window.DisplayName, token, type, perspective, name, roles);
             await _configuration.ReloadAsync();
+            if (type is "capture" or "visualization" or "homeAssistant" && !_youtube.Active(window.DisplayName)) await _displays.AllowConfiguredBackgroundAsync(window.DisplayName);
             if (_disposed || !_options.ConfigurationMode)
                 return;
             _calibration.SelectScreen(window.Surface(created.Id));
@@ -382,9 +393,12 @@ internal sealed class ExperienceHost : IAsyncDisposable
     }
     internal nint HotkeyWindowHandle => _hotkeys.Handle;
     internal int[] VisualizationProcessIds => _displays.VisualizationProcessIds;
+    internal CaptureHealth[] CaptureHealth => _displays.CaptureHealth;
+    internal HomeAssistantHealth HomeAssistantHealth => _displays.HomeAssistantHealth;
     internal IEnumerable<MainWindow> DisplayWindows => _displays.Windows;
     internal RenderHealth[] RendererHealth => _displays.RendererHealth;
     internal RendererRecoveryOptions RecoveryOptions => _options.RendererRecovery;
+    internal bool ControllerSupervisionEnabled => _options.ControllerSupervisionEnabled && _options.LocalController.Enabled;
     internal IPointSurface? SelectedScreen => _calibration.SelectedScreen;
     internal string? SelectedDisplayName => _calibration.SelectedDisplayName;
 
@@ -399,15 +413,17 @@ internal sealed class ExperienceHost : IAsyncDisposable
         _displays.CloseRequested += () => CloseRequested?.Invoke();
         _announcements = new(() => _options);
         _priorityEvents = new(() => _options);
+        _spotify = new(() => _options.Spotify);
+        _externalDevices = new(ReportExternalDevice);
         _youtube = new(() => _options, async (display, token) =>
         {
             await _configuration.Store.EnsureBackgroundMaskAsync(display, token);
             await _configuration.ReloadAsync();
-        }, _displays.SuppressVisualizationAsync, ReportYouTube, _priorityEvents.Report);
+        }, _displays.SuppressBackgroundSourceAsync, ReportYouTube, _priorityEvents.Report, playbackFailed: ReportSpotifyAmbientFailure);
         _audioPoll.Tick += (_, _) => _youtube.Refresh();
         _definitions = new(async definitions => { await _configuration.Store.ApplyControllerDefinitionsAsync(definitions); await _configuration.ReloadAsync(); });
         _localController = new(dispatcher, _definitions.ApplyAsync);
-        _listener = new(dispatcher, () => _options, HandleRequest, discovered: () => _announcements.RequestAnnouncement());
+        _listener = new(dispatcher, () => _options, HandleRequest, eventReceived: ReceiveStreamingEvent, discovered: () => _announcements.RequestAnnouncement(), deviceReceived: _externalDevices.Submit);
         _configurationShortcut = new("Experience", () => _options.ConfigurationMode, enabled => _tasks.Run(token => SetSharedConfigurationAsync(enabled, token), "Set shared configuration"), FocusExperience,
             () => dispatcher.BeginInvoke(new Action(() => ShutdownRequested?.Invoke())),
             standby => dispatcher.BeginInvoke(new Action(() => SetStandby(standby))));
@@ -431,6 +447,11 @@ internal sealed class ExperienceHost : IAsyncDisposable
         {
             PressBackgroundB();
         }, hotkeysFocused);
+        _hotkeys.MinimizeApplications = () =>
+        {
+            if (!_disposed && PhotoBooth.Windows.ConfigurationShortcut.RequestMinimize("Controller"))
+                Telemetry.Info("ApplicationsMinimizeRequested", new { Shortcut = "E" });
+        };
         _configuration.Changing += next => { if (next.UdpCommandsPort != _options.UdpCommandsPort || next.UdpEventsPort != _options.UdpEventsPort) _listener.Bind(next.UdpCommandsPort, next.UdpEventsPort); };
         _configuration.Changed += ApplyConfiguration;
         _hotkeys.CancelSubmenu = CancelConfigurationSubmenu;
@@ -439,7 +460,7 @@ internal sealed class ExperienceHost : IAsyncDisposable
         {
             CancelBackgroundChoice();
             _addScreenArmed = true;
-            _addScreenDisplay = _calibration.SelectedDisplayName ?? _displays.Select(null)?.DisplayName;
+            _addScreenDisplay = _displays.Windows.FirstOrDefault(w => w.PointerOverTransparentBackground)?.DisplayName ?? _calibration.SelectedDisplayName ?? _displays.Select(null)?.DisplayName;
             UpdateHotkeys(_options.ConfigurationMode);
         };
         _hotkeys.BeforeShortcut = () => { foreach (var window in _displays.Windows) window.SuspendModifierFraming(); };
@@ -474,7 +495,10 @@ internal sealed class ExperienceHost : IAsyncDisposable
         _hotkeys.ChooseWhiteBackground = () => ApplyBackgroundChoice(_backgroundSelection.PressW());
         _hotkeys.AddVideoScreen = () => PressAddScreen("video");
         _hotkeys.ChoosePerspective = () => _tasks.Run(ChoosePerspectiveAsync, "Choose screen perspective");
+        _hotkeys.AddHomeAssistantScreen = () => PressAddScreen("homeAssistant");
+        _hotkeys.AddCaptureScreen = () => PressAddScreen("capture");
         _hotkeys.AddVisualizationScreen = () => PressAddScreen("visualization");
+        _hotkeys.ToggleSpotifyView = () => _tasks.Run(token => ToggleSpotifyViewAsync(false, token), "Toggle Spotify and G-Force");
         _hotkeys.AddMatScreen = PressMat;
         _hotkeys.AddLedScreen = () => PressAddScreen("fastled");
         _displays.TextEditingChanged += editing => { if (_disposed) return; _editingText = editing; _addScreenArmed = false; CancelBackgroundChoice(); UpdateHotkeys(_options.ConfigurationMode); };
@@ -499,13 +523,14 @@ internal sealed class ExperienceHost : IAsyncDisposable
             Telemetry.Info("VideoFramingSaved", new { DisplayName = display, ScreenName = screen.Name, ScreenId = screen.Id, framing.Zoom, framing.CenterX, framing.CenterY, framing.RotationDegrees, Perspective = screen.Perspective?.Name });
         };
         _audioPoll.Tick += (_, _) => _tasks.Run(PollAudioAsync, "Audio inventory");
-        Telemetry.SetHealthProvider(() => new { State = _health, Renderers = _displays.RendererHealth });
+        Telemetry.SetHealthProvider(() => new { State = _health, Renderers = _displays.RendererHealth, Capture = _displays.CaptureHealth, HomeAssistant = _displays.HomeAssistantHealth, Spotify = _spotify.Current, ExternalDevices = _externalDevices.Snapshot() });
     }
     public void Start()
     {
         SetStandby(PhotoBooth.Windows.ConfigurationShortcut.ControllerInStandby);
         // Reject an unrecoverable configuration before opening any output or network listener.
         _configuration.LoadInitial();
+        _externalDevices.Apply(_options.ExternalDevices);
         _definitions.Seed(_options.ControllerDefinitions.Values);
         _screenMedia.Start(_options.VideoDirectory);
         _audio.UpdateOptions(_options);
@@ -517,6 +542,7 @@ internal sealed class ExperienceHost : IAsyncDisposable
         UpdateHotkeys(_options.ConfigurationMode);
         _idleCursor.Start();
         _audioPoll.Start();
+        _spotify.Start();
         _tasks.Run(PollAudioAsync, "Initial audio inventory");
     }
     internal void FocusExperience()
@@ -531,7 +557,7 @@ internal sealed class ExperienceHost : IAsyncDisposable
         await _configuration.Store.SetConfigurationModeAsync(enabled, token);
         await _configuration.ReloadAsync();
         if (enabled) FocusExperience();
-        _modeNotice.Display(enabled ? "Configuration ON • Ctrl+Shift+C: exit • C: Controller • A: add • Enter: screen properties" : "Configuration OFF");
+        _modeNotice.Display(enabled ? "Configuration ON • Ctrl+Shift+C: exit • C: Controller • E: minimize both • A: add • Enter: screen properties" : "Configuration OFF");
     }
     private void UpdateHotkeys(bool configurationMode)
     {
@@ -580,7 +606,7 @@ internal sealed class ExperienceHost : IAsyncDisposable
         _togglingBackground = true;
         try
         {
-            var visualizations = _options.ScreensFor(change.Display).Where(s => s.IsVisualization).Select(s => s.Id).ToArray();
+            var backgroundSources = _options.ScreensFor(change.Display).Where(s => s.IsBackgroundSource).Select(s => s.Id).ToArray();
             var transparent = await _configuration.SetBackgroundAsync(change.Display, change.IsTransparent, change.Color, token);
             if (_disposed)
                 return;
@@ -590,7 +616,7 @@ internal sealed class ExperienceHost : IAsyncDisposable
                 DisplayName = change.Display,
                 IsTransparent = transparent,
                 BackgroundColor = change.Color,
-                DisabledVisualizationScreens = transparent ? Array.Empty<string>() : visualizations
+                DisabledBackgroundSources = transparent ? Array.Empty<string>() : backgroundSources
             });
             _modeNotice.Display($"{change.Display}: {(transparent ? "transparent" : change.Color == "#FFFFFF" ? "white" : "black")}   •   B", display: change.Display);
         }
@@ -772,6 +798,7 @@ internal sealed class ExperienceHost : IAsyncDisposable
             _addScreenArmed = false;
             UpdateHotkeys(next.ConfigurationMode);
         }
+        _externalDevices.Apply(next.ExternalDevices);
         _calibration.ConfigurationChanged(next);
         _displays.UpdateOptions(next);
         _screenMedia.Configure(next.VideoDirectory);
@@ -819,7 +846,7 @@ internal sealed class ExperienceHost : IAsyncDisposable
     }
     private void PublishInventory()
     {
-        try { _announcements.Publish(_displays.Windows, _screenMedia.Current, _inventoryAudio, _defaultAudioId); }
+        try { _announcements.Publish(_displays.Windows, _screenMedia.Current, _inventoryAudio, _defaultAudioId, _externalDevices.Capabilities()); }
         catch (Exception ex) { Telemetry.Error("ExperienceInventoryPublishFailed", ex); }
     }
     private MainWindow[] BackgroundWindows(ExperienceRequest request)
@@ -829,8 +856,24 @@ internal sealed class ExperienceHost : IAsyncDisposable
         var selected = _displays.Select(request.DisplayName);
         return selected is null ? [] : [selected];
     }
+    private void ReportExternalDevice(ExternalDeviceResult result)
+    {
+        var details = result.Details();
+        if (result.Outcome == "Failed") Telemetry.Warning("ExternalDeviceCommandFailed", details, result.Request.RequestId);
+        else Telemetry.Info("ExternalDeviceCommand" + result.Outcome, details, result.Request.RequestId);
+        if (_disposed) return;
+        _tasks.Run(async token =>
+        {
+            byte[] bytes;
+            try { bytes = result.CreateEvent(_options); }
+            catch (InvalidOperationException) { return; }
+            await UdpBroadcastSender.SendAsync(bytes, _options, token);
+        }, "External device result");
+    }
     private void ReportYouTube(ExperienceRequest request, string display, string name)
     {
+        if (request.RequestId == _spotifyAmbientRequestId && name is "youtube.playing" or "youtube.failed")
+            _spotifyAmbientReady?.TrySetResult(name == "youtube.playing");
         _tasks.Run(async token =>
         {
             var chain = request.Chain;
@@ -897,7 +940,9 @@ internal sealed class ExperienceHost : IAsyncDisposable
         {
             var windows = BackgroundWindows(request);
             if (windows.Length == 0) Telemetry.Warning("YouTubeOutputUnavailable", new { request.DisplayName }, request.RequestId);
-            foreach (var window in windows) _youtube.Handle(window, request);
+            if(_streaming?.State.ActiveProviderId is not null)
+                _tasks.Run(async token=>{await _streaming.StopAsync(token);foreach(var window in windows)_youtube.Handle(window,request);}, "Switch retained streaming to YouTube");
+            else foreach (var window in windows) _youtube.Handle(window, request);
             return;
         }
         if (string.Equals(request.Experience, "visualization", StringComparison.OrdinalIgnoreCase))
@@ -1027,7 +1072,11 @@ internal sealed class ExperienceHost : IAsyncDisposable
         _disposed = true;
         _idleCursor.Dispose();
         _tasks.Cancel();
+        await _externalDevices.DisposeAsync();
+        await _spotify.DisposeAsync();
         await _youtube.DisposeAsync();
+        if(_streamingTickAttached)_audioPoll.Tick-=StreamingTick;
+        if(_streaming is not null)await _streaming.DisposeAsync();
         _configurationShortcut.Dispose();
         _hotkeys.Dispose();
         _modeNotice.Dispose();

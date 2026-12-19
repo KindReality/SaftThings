@@ -24,6 +24,13 @@ internal static class ScreenNameLabel
         var center = Center(k, width, height);
         return new((int)(center.X - size.Width / 2f), (int)(center.Y - size.Height / 2f), size.Width, size.Height);
     }
+    internal static Rectangle CaptionBounds(string text,PointOptions points,int width,int height,string? subtitle)
+    {
+        var bounds=Bounds(text,points,width,height);
+        if(string.IsNullOrEmpty(subtitle)) return bounds;
+        var captionWidth=Math.Max(bounds.Width,Math.Min(width-20,Math.Max(200,subtitle.Length*(int)(FontSize(width,height)*.5f))));
+        return new(bounds.X-(captionWidth-bounds.Width)/2,bounds.Y,captionWidth,bounds.Height+(int)Math.Ceiling(FontSize(width,height)*1.1f)+6);
+    }
     public static (byte[] Pixels, int Width, int Height, int OffsetY) Create(string text, int width, int height, string? subtitle=null)
     {
         var nameSize = Measure(text, width, height);

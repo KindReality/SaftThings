@@ -30,6 +30,7 @@ public sealed record ExperienceInventory
     public string InstanceId { get; init; } = "";
     public string DeviceName { get; init; } = "";
     public string Hostname { get; init; } = "";
+    public ExternalDeviceCapability[] ExternalDevices { get; init; } = [];
     public ExperienceScreen[] Screens { get; init; } = [];
     public ExperienceSpeaker[] Speakers { get; init; } = [];
     public string[] VideoFiles { get; init; } = [];
@@ -43,6 +44,15 @@ public sealed record ExperienceInventory
         ControllerDiscovery.MediaShare(Hostname);
         if (Screens is null || Speakers is null || VideoFiles is null || AudioFiles is null || Screens.Length > 1024 || Speakers.Length > 128 || VideoFiles.Length > 4096 || AudioFiles.Length > 4096)
             throw new ArgumentException("Experience inventory exceeds supported counts.");
+        if (ExternalDevices is null || ExternalDevices.Length > 32) throw new ArgumentException("Invalid external device inventory.");
+        var peripherals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var device in ExternalDevices)
+        {
+            if (device is null || !Text(device.Name, 128) || !peripherals.Add(device.Name) || device.Type != "mtVikiHdmiMatrix" ||
+                device.Inputs != 4 || device.Outputs != 4 || device.Commands is null || !device.Commands.SequenceEqual(new[] { "route", "status" }))
+                throw new ArgumentException("Invalid external device capability.");
+            BroadcastOptions.ValidateName(device.Name, "peripheral", false);
+        }
         var screens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var screen in Screens)
         {

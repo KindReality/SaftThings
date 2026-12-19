@@ -6,15 +6,23 @@ using PhotoBooth.Diagnostics;
 namespace Experience;
 
 // Only window management runs on the UI dispatcher. Decoding and rendering own a worker thread.
-public sealed class MainWindow : Forms.Form, IPointSurface, IBackgroundSurface
+public sealed partial class MainWindow : Forms.Form, IPointSurface, IBackgroundSurface
 {
     private readonly string _display;
     string IBackgroundSurface.DisplayName => _display;
-    bool IBackgroundSurface.Available => _available && Visible && !_closing;
+    bool IBackgroundSurface.Available => _available && !_standby && !_externalPlayerVisible && !_closing &&
+        !_recovering && !_waitingForRenderer && State != RendererState.Failed;
     System.Drawing.Rectangle IBackgroundSurface.Bounds => Forms.Screen.AllScreens.FirstOrDefault(s => s.DeviceName.Equals(_display, StringComparison.OrdinalIgnoreCase))?.Bounds ?? Bounds;
     Task IBackgroundSurface.FadeAsync(bool fadeOut, double seconds, CancellationToken cancellation) => FadeBackgroundAsync(fadeOut, seconds, cancellation);
-    internal Task FadeBackgroundAsync(bool fadeOut, double seconds, CancellationToken cancellation = default) =>
-        _renderer?.FadeBackgroundAsync(fadeOut, seconds, cancellation) ?? Task.FromException(new InvalidOperationException("The background renderer is unavailable."));
+    internal async Task FadeBackgroundAsync(bool fadeOut, double seconds, CancellationToken cancellation = default)
+    {
+        var generation=++_backgroundFadeGeneration;
+        if (_renderer is null) throw new InvalidOperationException("The background renderer is unavailable.");
+        _backgroundCovered=true; RefreshInputRegion();
+        ShowSurface();
+        await _renderer.FadeBackgroundAsync(fadeOut, seconds, cancellation);
+        if(generation==_backgroundFadeGeneration) { _backgroundCovered=fadeOut; RefreshInputRegion(); }
+    }
     private readonly System.Drawing.Icon _applicationIcon;
     private ConfigurationSubmenu _submenu;
     internal ConfigurationSubmenu Submenu => _submenu;
@@ -44,14 +52,20 @@ public sealed class MainWindow : Forms.Form, IPointSurface, IBackgroundSurface
     internal RenderHealth? RendererHealth => _renderer?.Diagnostics;
     private LedCalibrationWindow? _ledTools;
     private bool _recoveringLedTools;
-    private readonly Dictionary<string,PointOptions> _ledPreviews = new();
+    private readonly Dictionary<string,PointOptions> _pointPreviews = new();
     internal VideoRenderer? ToolsRenderer => _ledTools?.Renderer;
     internal event Action? LedGeometryChanged;
-    internal IEnumerable<LedOutputScreen> LedScreens => !_available || !Visible || State==RendererState.Failed ? [] : _options.ScreensFor(_display).Where(s=>s.IsLed && s.Perspective!.Available).Select(s=>new LedOutputScreen(_display,new(PointToScreen(System.Drawing.Point.Empty),ClientSize), _ledPreviews.TryGetValue(s.Id,out var points) ? s with {Points=points} : s));
-    internal void PreviewLed(string id,PointOptions? points)
+    internal IEnumerable<LedOutputScreen> LedScreens => !((IBackgroundSurface)this).Available ? [] : _options.ScreensFor(_display).Where(s=>s.IsLed && s.Perspective!.Available).Select(s=>new LedOutputScreen(_display,new(PointToScreen(System.Drawing.Point.Empty),ClientSize), _pointPreviews.TryGetValue(s.Id,out var points) ? s with {Points=points} : s));
+    internal void PreviewScreenPoints(string id,PointOptions? points)
     {
-        if(points is null) _ledPreviews.Remove(id); else _ledPreviews[id]=points;
+        if(points is null) _pointPreviews.Remove(id); else _pointPreviews[id]=points;
+        _inputRevision++; RefreshInputRegion();
         LedGeometryChanged?.Invoke();
+    }
+    internal void PreviewScreenPointGroup(IReadOnlyDictionary<string,PointOptions?> group)
+    {
+        foreach(var entry in group) {if(entry.Value is null)_pointPreviews.Remove(entry.Key);else _pointPreviews[entry.Key]=entry.Value;}
+        _inputRevision++; RefreshInputRegion(); LedGeometryChanged?.Invoke();
     }
     private void RefreshLedTools()
     {
@@ -78,9 +92,18 @@ public sealed class MainWindow : Forms.Form, IPointSurface, IBackgroundSurface
         _ledTools?.Update(this,_options);
         _ledTools?.Renderer.SuppressHelp(_submenu != ConfigurationSubmenu.None);
         _renderer?.ShowTools(!needed);
+        ApplyToolsInputRegion();
     }
     private ScreenMediaCatalog _mediaCatalog = ScreenMediaCatalog.Empty;
     private TopmostGuard? _guard;
+    private bool _externalPlayerVisible;
+
+    internal void SetExternalPlayerVisible(bool visible)
+    {
+        if (_externalPlayerVisible == visible) return;
+        _externalPlayerVisible = visible;
+        RefreshDisplay();
+    }
     private bool _available;
     private bool _standby, _restoringFromStandby;
     internal void SetStandby(bool standby)
@@ -214,7 +237,7 @@ public sealed class MainWindow : Forms.Form, IPointSurface, IBackgroundSurface
             var selected = _calibration?.SelectedScreen;
             if (selected is not null) _calibration?.SelectScreen(selected);
         });
-        _modifierPoll.Tick += (_, _) => PollModifierFraming();
+        _modifierPoll.Tick += (_, _) => { PollModifierFraming(); RefreshInputRegion(); };
         _nameClickTimer.Tick += (_, _) =>
         {
             var surface = _pendingNameClick;
@@ -238,10 +261,11 @@ public sealed class MainWindow : Forms.Form, IPointSurface, IBackgroundSurface
         RefreshDisplay();
         var dispatcher = Dispatcher.CurrentDispatcher;
         _renderer = CreateRenderer(dispatcher);
-        _guard = new TopmostGuard(Handle, Dispatcher.CurrentDispatcher, () => Visible && (State != RendererState.Idle || _options.ConfigurationMode || _options.ScreensFor(_display).Any(s => s.IsMat || s.IsBackgroundMask) || DisplayBackground.For(_display, _options).A > 0), () => _renderer?.RequestId);
+        _guard = new TopmostGuard(Handle, Dispatcher.CurrentDispatcher,
+            () => Visible && RequiresVisibleSurface, () => _renderer?.RequestId);
         _renderer.SetStandby(_standby);
         ClientSizeChanged += (_, _) => { if (WindowState != Forms.FormWindowState.Minimized) _renderer?.Resize(Math.Max(1, ClientSize.Width), Math.Max(1, ClientSize.Height)); };
-        if (_available)
+        if (_available && RequiresVisibleSurface)
             ShowSurface();
         RefreshLedTools();
         if (_options.ConfigurationMode) _modifierPoll.Start();
@@ -292,18 +316,22 @@ public sealed class MainWindow : Forms.Form, IPointSurface, IBackgroundSurface
         {
             _waitingForRenderer = false;
             _recovery.Ready();
-            ShowSurface();
             Telemetry.Info("RendererRecovered", new
             {
                 DisplayName = _display
             });
         }
+        if (_externalPlayerVisible) { Hide(); _ledTools?.Hide(); return; }
+        RefreshInputRegion();
+        if (!RequiresVisibleSurface)
+            Hide();
         else if (!Visible && !_recovering && !_waitingForRenderer && _renderer is not null)
             ShowSurface();
         RefreshLedTools();
     }
     private VideoRenderer CreateRenderer(Dispatcher dispatcher)
     {
+        _backgroundFadeGeneration++; _backgroundCovered=false; RefreshInputRegion();
         var renderer = new VideoRenderer(Handle, Math.Max(1, ClientSize.Width), Math.Max(1, ClientSize.Height), _options, _display,
             () => { if (!_closing && !dispatcher.HasShutdownStarted) dispatcher.BeginInvoke(new Action(() => { if (!_closing) Hide(); })); }, _beforePresent, _mediaCatalog);
         renderer.SuppressHelp(_submenu != ConfigurationSubmenu.None);
@@ -360,6 +388,7 @@ public sealed class MainWindow : Forms.Form, IPointSurface, IBackgroundSurface
         else { _modifierPoll.Stop(); _modifierFraming.Cancel("ConfigurationModeDisabled"); _screenSelection.Reset(); }
         foreach (var id in _surfaces.Keys.Where(id => ScreenDefinition(id) is null).ToArray())
             _surfaces.Remove(id);
+        foreach(var id in _pointPreviews.Keys.Where(id=>ScreenDefinition(id) is null).ToArray()) _pointPreviews.Remove(id);
         if (_editingScreen is not null && (!options.ConfigurationMode ||
             (ScreenDefinition(_editingScreen.ScreenId)?.Name != _originalName || ScreenDefinition(_editingScreen.ScreenId)?.IsLocked == true)))
             FinishNameEdit(false);
@@ -375,6 +404,7 @@ public sealed class MainWindow : Forms.Form, IPointSurface, IBackgroundSurface
         RefreshLedTools();
         RefreshMediaLabels();
         LedGeometryChanged?.Invoke();
+        RefreshInputRegion();
     }
     internal void ShowCalibration(int point)
     {
@@ -391,6 +421,7 @@ public sealed class MainWindow : Forms.Form, IPointSurface, IBackgroundSurface
         _dragScreen = null;
         _pendingNameEdit = null;
         Capture = false;
+        RefreshInputRegion();
     }
     private void CancelPendingNameClick() { _nameClickTimer.Stop(); _pendingNameClick = null; }
     internal void MovePointerToPoint(ScreenPoint point)
@@ -666,10 +697,12 @@ public sealed class MainWindow : Forms.Form, IPointSurface, IBackgroundSurface
             var browser=Browser(screen);
             if (!_browsingMedia) browser.Reconcile(_mediaCatalog,screen);
             var caption=_options.ConfigurationMode && browser.Active ? browser.Label : null;
+            if(!_inputCaptions.TryGetValue(screen.Id,out var previous) || previous!=caption) { _inputCaptions[screen.Id]=caption; _inputRevision++; }
             _renderer?.SetMediaCaption(screen.Id,caption);
             _ledTools?.Renderer.SetMediaCaption(screen.Id,caption);
         }
-        foreach(var id in _mediaBrowsers.Keys.Where(id=>ScreenDefinition(id) is null).ToArray()) _mediaBrowsers.Remove(id);
+        foreach(var id in _mediaBrowsers.Keys.Where(id=>ScreenDefinition(id) is null).ToArray()) {_mediaBrowsers.Remove(id);_inputCaptions.Remove(id);_inputRevision++;}
+        RefreshInputRegion();
     }
     private void BrowseMedia(Forms.Keys key)
     {
@@ -878,6 +911,8 @@ public sealed class MainWindow : Forms.Form, IPointSurface, IBackgroundSurface
         if (State == RendererState.Failed || _recovering || _waitingForRenderer)
             throw new InvalidOperationException("The DirectX renderer is recovering. Retry with a new request ID once ready.");
         _renderer!.Play(path, request);
+        RefreshInputRegion();
+        ShowSurface();
         _guard?.EnsureTopmost("VideoRequest", true);
     }
     public void StopVideoPlayback(string? source, string playbackRequestId) => _renderer?.StopPlayback(source, playbackRequestId);
@@ -887,6 +922,8 @@ public sealed class MainWindow : Forms.Form, IPointSurface, IBackgroundSurface
         if (State == RendererState.Failed || _recovering || _waitingForRenderer)
             throw new InvalidOperationException("The DirectX renderer is recovering. Retry with a new request ID once ready.");
         _renderer!.FadeScreen(request);
+        RefreshInputRegion();
+        ShowSurface();
         _guard?.EnsureTopmost("VideoFadeRequest", true);
     }
     // Production awaits recovery and worker shutdown without blocking the dispatcher.
@@ -922,12 +959,21 @@ public sealed class MainWindow : Forms.Form, IPointSurface, IBackgroundSurface
         _renderer = null;
         Close();
     }
+    // A hidden HWND removes the idle GPU surface from desktop composition as well as hit-testing.
+    private bool RequiresVisibleSurface => State is not (RendererState.Starting or RendererState.Idle) ||
+        _options.ConfigurationMode || HasVisibleMask || _backgroundCovered ||
+        DisplayBackground.For(_display, _options).A > 0;
+
     private void ShowSurface()
     {
-        if (_standby) return;
+        if (!_available || Visible || _standby || _externalPlayerVisible) return;
         Show();
         // Override a launcher's SW_HIDE startup hint without taking keyboard focus.
         ShowWindow(Handle, 4);
+        _inputRevision++;
+        RefreshInputRegion();
+        if (TopMost)
+            _guard?.EnsureTopmost("DisplayShown", true);
         Telemetry.Info("DisplaySurfaceVisible", new
         {
             DisplayName = _display,

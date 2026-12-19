@@ -43,7 +43,7 @@ internal static class ConfigurationSchema
             root.Remove("UdpPort");
             changed = true;
         }
-        foreach (var (name, port) in new[] { ("UdpEventsPort", 54242), ("UdpCommandsPort", 54243) })
+        foreach (var (name, port) in new[] { ("UdpEventsPort", 42000), ("UdpCommandsPort", 42001) })
             if (!root.ContainsKey(name))
             {
                 root[name] = port;

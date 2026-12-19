@@ -20,7 +20,7 @@ internal static class CalibrationLabel
         lines.Add("Enter: save   Esc: cancel   Ctrl+Z: undo   R: reset");
         lines.Add("Drag: move   J: join   Delete: disconnect   [: bottom   ]: top");
         lines.Add("P: perspective   K: chroma key   B: background");
-        lines.Add("Ctrl+Shift+C: exit   C: Controller   X: restart");
+        lines.Add("Ctrl+Shift+C: exit   C: Controller   E: minimize both   X: restart");
         return string.Join('\n', lines);
     }
     public static (byte[] Pixels, int Width, int Height) Create(string text)

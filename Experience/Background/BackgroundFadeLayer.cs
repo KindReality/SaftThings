@@ -8,7 +8,9 @@ internal sealed class BackgroundFadeLayer(GraphicsResources graphics, Func<long>
     private readonly ScreenOpacityFade _opacity = new(clock, initial: 0);
     private TaskCompletionSource? _completion;
     private double _target, _drawn;
-    internal bool Animating => _opacity.Animating;
+    // Keep rendering until the terminal opacity has actually been presented.
+    // The fade clock can expire between Draw and the next scheduler check.
+    internal bool Animating => _completion?.Task.IsCompleted == false;
     internal double Opacity => _opacity.Value;
     internal Task Start(bool fadeOut, double seconds)
     {

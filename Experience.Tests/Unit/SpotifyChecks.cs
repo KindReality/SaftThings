@@ -1,0 +1,240 @@
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using Experience;
+
+internal static class SpotifyChecks
+{
+    internal static async Task Run()
+    {
+        new SpotifyOptions().Validate();
+        Check(new SpotifyOptions().StartMinimized, "Spotify defaults to minimized startup and supervision.");
+        var configured = new ExperienceOptions { Spotify = new() { Enabled = false, StartMinimized = true, PollIntervalSeconds = 20 } };
+        Check(ExperienceOptions.Parse(JsonSerializer.Serialize(configured)).Spotify == configured.Spotify, "Spotify settings survive the existing Experience configuration parser.");
+        foreach (var invalid in new[] { double.NaN, 0, 4, 3601 })
+        {
+            try { (new SpotifyOptions { PollIntervalSeconds = invalid }).Validate(); throw new Exception("Invalid Spotify interval accepted."); }
+            catch (ArgumentException) { }
+        }
+        var playback = Track();
+        Check(playback.Title == "Song" && playback.Artist == "Artist" && playback.DeviceName == "Phone" && playback.DeviceId == "phone" && playback.PositionSeconds == 12.5,
+            "Spotify track, progress and remote playback device are parsed independently from the local process.");
+        using (var json = JsonDocument.Parse("""{"is_playing":false,"currently_playing_type":"episode","item":{"name":"Episode","show":{"name":"Show"}},"device":null}"""))
+        {
+            var episode = SpotifyPlayback.Parse(json.RootElement);
+            Check(episode.Title == "Episode" && episode.Artist == "Show" && episode.DeviceId is null && !episode.Playing, "Paused episodes and missing device fields are safe.");
+        }
+        using (var json = JsonDocument.Parse("""{"is_playing":true,"currently_playing_type":"ad","item":null}"""))
+            Check(SpotifyPlayback.Parse(json.RootElement).Title is null, "Ads and absent track metadata do not break monitoring.");
+        await ClientChecks();
+        await MonitorChecks();
+        var blocking = new BlockingClient();
+        var worker = new SpotifyMonitor(() => new(), blocking, new Application(), (_, _) => { });
+        worker.Start();
+        await blocking.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await worker.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+        Check(blocking.Cancelled, "Disposing the real monitoring worker cancels an in-flight lookup promptly.");
+    }
+
+    private static SpotifyPlayback Track()
+    {
+        using var json = JsonDocument.Parse("""{"is_playing":true,"currently_playing_type":"track","progress_ms":12500,"item":{"uri":"spotify:track:sample","name":"Song","duration_ms":90000,"artists":[{"name":"Artist"}],"album":{"name":"Album"}},"device":{"id":"phone","name":"Phone","type":"Smartphone","is_active":true}}""");
+        return SpotifyPlayback.Parse(json.RootElement);
+    }
+
+    private static async Task ClientChecks()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "SpotifyChecks-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(directory);
+        try
+        {
+            var path = Path.Combine(directory, "authorization.dat");
+            var store = new SpotifyAuthorizationStore(path);
+            var session = new SpotifyAuthorization(new string('a', 32), "test-access", "test-refresh", DateTimeOffset.UtcNow.AddHours(1), "user-read-playback-state");
+            var handler = new Handler(); using var http = new HttpClient(handler);
+            var client = new SpotifyPlaybackClient(http, store);
+            Check(await client.ReadAsync(default) is null && handler.Calls == 0, "An unconnected machine makes no Spotify API requests and opens no consent UI.");
+            await store.SaveAsync(session, default);
+            Check(!Encoding.UTF8.GetString(await File.ReadAllBytesAsync(path)).Contains("test-access") && await store.ReadAsync(default) == session,
+                "Authorization round-trips using current-user DPAPI, with no plaintext token file.");
+            handler.Replies.Enqueue(_ => new(HttpStatusCode.NoContent));
+            Check(await client.ReadAsync(default) == SpotifyPlayback.Empty && handler.Methods.Last() == "GET" && handler.Addresses.Last() == "https://api.spotify.com/v1/me/player",
+                "HTTP204 clears playback without treating a silent account as an error.");
+            Check(handler.Bearer == "test-access", "Playback lookup uses the authorized token.");
+
+            handler.Replies.Enqueue(_ => new(HttpStatusCode.Unauthorized));
+            handler.Replies.Enqueue(request =>
+            {
+                Check(request.Method == HttpMethod.Post && request.RequestUri!.AbsoluteUri == "https://accounts.spotify.com/api/token", "Expired authorization is renewed only at Spotify's token endpoint.");
+                return Json("""{"access_token":"renewed-access","expires_in":3600}""");
+            });
+            handler.Replies.Enqueue(_ => new(HttpStatusCode.NoContent));
+            await client.ReadAsync(default);
+            var saved = await store.ReadAsync(default);
+            Check(saved!.AccessToken == "renewed-access" && saved.RefreshToken == "test-refresh" && saved.Scope == session.Scope,
+                "HTTP401 refreshes once and preserves refresh token and scope when Spotify omits replacements.");
+            Check(handler.Bearer == "renewed-access", "The retry uses the renewed token.");
+
+            await store.SaveAsync(session with { ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(-1) }, default);
+            handler.Replies.Enqueue(_ => Json("""{"access_token":"next-access","refresh_token":"next-refresh","expires_in":3600}"""));
+            handler.Replies.Enqueue(_ => Json("""{"is_playing":false,"item":null,"device":null}"""));
+            await client.ReadAsync(default);
+            Check((await store.ReadAsync(default))!.RefreshToken == "next-refresh", "A rotated refresh token is saved before the next playback query.");
+
+            handler.Replies.Enqueue(_ => new(HttpStatusCode.TooManyRequests) { Headers = { RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromMinutes(7)) } });
+            try { await client.ReadAsync(default); throw new Exception("Rate limit accepted."); }
+            catch (SpotifyApiException ex) { Check(ex.Status == HttpStatusCode.TooManyRequests && ex.RetryAfter == TimeSpan.FromMinutes(7), "Spotify Retry-After is preserved for the monitor."); }
+
+            handler.Replies.Enqueue(_ => new(HttpStatusCode.Unauthorized));
+            handler.Replies.Enqueue(_ => Json("""{"access_token":"once-more","expires_in":3600}"""));
+            handler.Replies.Enqueue(_ => new(HttpStatusCode.Unauthorized));
+            try { await client.ReadAsync(default); throw new Exception("Repeated HTTP401 accepted."); }
+            catch (SpotifyApiException ex) { Check(ex.Status == HttpStatusCode.Unauthorized && handler.Replies.Count == 0, "Repeated HTTP401 stops after one refresh and retry."); }
+            handler.Replies.Enqueue(_ => new(HttpStatusCode.Forbidden));
+            try { await client.ReadAsync(default); throw new Exception("Forbidden accepted."); }
+            catch (SpotifyApiException ex) { Check(ex.Status == HttpStatusCode.Forbidden, "An unavailable development-mode endpoint is reported without retrying or changing playback."); }
+
+            await store.SaveAsync(session with { Scope = session.Scope + " user-modify-playback-state" }, default);
+            const string playlistId = "0123456789012345678901";
+            static HttpResponseMessage Player(bool shuffle) => Json(shuffle
+                ? """{"shuffle_state":true,"device":{"id":"speaker","is_active":true}}"""
+                : """{"shuffle_state":false,"device":{"id":"speaker","is_active":true}}""");
+            var firstRequest = handler.Calls;
+            handler.Replies.Enqueue(_ => Player(false));
+            handler.Replies.Enqueue(_ => new(HttpStatusCode.NoContent));
+            handler.Replies.Enqueue(_ => Player(false));
+            handler.Replies.Enqueue(_ => Player(true));
+            handler.Replies.Enqueue(request =>
+            {
+                var payload = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                using var body = JsonDocument.Parse(payload);
+                Check(body.RootElement.GetProperty("context_uri").GetString() == "spotify:playlist:" + playlistId,
+                    "Start the playlist as the playback context.");
+                return new(HttpStatusCode.NoContent);
+            });
+            await client.ChangePlaybackAsync("playlist", playlistId, default);
+            Check(handler.Addresses.Skip(firstRequest).Select(address => new Uri(address).PathAndQuery).SequenceEqual([
+                "/v1/me/player", "/v1/me/player/shuffle?state=true&device_id=speaker", "/v1/me/player",
+                "/v1/me/player", "/v1/me/player/play?device_id=speaker"]),
+                "Wait for shuffle confirmation and pin playback to the same device without appending to the queue.");
+
+            firstRequest = handler.Calls;
+            handler.Replies.Enqueue(_ => Player(false));
+            handler.Replies.Enqueue(_ => new(HttpStatusCode.Forbidden));
+            try { await client.ChangePlaybackAsync("playlist", playlistId, default); throw new Exception("Rejected shuffle accepted."); }
+            catch (SpotifyApiException ex)
+            {
+                Check(ex.Status == HttpStatusCode.Forbidden && handler.Calls == firstRequest + 2,
+                    "A shuffle rejection prevents playlist playback.");
+            }
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    private static async Task MonitorChecks()
+    {
+        var client = new Client(); var app = new Application(); var events = new List<(string Name, object Data)>();
+        var options = new SpotifyOptions();
+        await using var monitor = new SpotifyMonitor(() => options, client, app, (name, data) => events.Add((name, data)));
+        var now = DateTimeOffset.UtcNow;
+        client.Playback = Track(); app.Ids = [1, 2];
+        await monitor.PollAsync(now, default);
+        Check(monitor.Current.ApplicationRunning && monitor.Current.Playback.DeviceName == "Phone" && app.Starts == 0,
+            "A local Spotify process does not imply playback is local, and an existing instance is left alone.");
+        client.Playback = Track() with { PositionSeconds = 20 };
+        await monitor.PollAsync(now.AddSeconds(5), default);
+        Check(client.Calls == 1, "Process checks do not poll the Web API ahead of its interval.");
+        await monitor.PollAsync(now.AddSeconds(16), default);
+        Check(client.Calls == 2 && events.Count(e => e.Name == "SpotifyPlaybackChanged") == 1 && monitor.Current.Playback.PositionSeconds == 20,
+            "Progress stays current without logging the same track every poll.");
+        client.Playback = Track() with { DeviceName = "Speaker", DeviceId = "speaker" };
+        await monitor.PollAsync(now.AddSeconds(32), default);
+        Check(events.Count(e => e.Name == "SpotifyPlaybackChanged") == 2, "A Connect device transfer is observed even when the track stays the same.");
+        client.Failure = new SpotifyApiException("rate limited", HttpStatusCode.TooManyRequests, TimeSpan.FromMinutes(7));
+        await monitor.PollAsync(now.AddSeconds(48), default);
+        Check(monitor.Current.PlaybackStale && monitor.Current.Connection == "RateLimited" && monitor.Current.NextCheckUtc >= now.AddSeconds(48).AddMinutes(7),
+            "Rate limiting retains the last known track as stale and respects Retry-After.");
+        await monitor.PollAsync(now.AddSeconds(80), default);
+        Check(client.Calls == 4, "Backoff prevents another API call while rate limited.");
+        client.Failure = null; client.Playback = SpotifyPlayback.Empty;
+        await monitor.PollAsync(now.AddMinutes(10), default);
+        Check(!monitor.Current.PlaybackStale && monitor.Current.Playback.Title is null && monitor.Current.Connection == "Connected", "Monitoring recovers and clears an ended playback after backoff.");
+
+        app.Ids = [];
+        await monitor.PollAsync(now.AddMinutes(10).AddSeconds(5), default);
+        await monitor.PollAsync(now.AddMinutes(10).AddSeconds(10), default);
+        Check(app.Starts == 1, "Application supervision requests minimized startup with a bounded retry interval.");
+        app.Ids = [3];
+        await monitor.PollAsync(now.AddMinutes(11), default);
+        Check(app.Starts == 1 && monitor.Current.ProcessIds.SequenceEqual([3]), "An application restart is detected without launching a duplicate.");
+        app.Ids = [];
+        await monitor.PollAsync(now.AddMinutes(11).AddSeconds(5), default);
+        Check(app.Starts == 2, "Spotify is relaunched after its running process disappears.");
+        options = options with { StartMinimized = false };
+        await monitor.PollAsync(now.AddMinutes(11).AddSeconds(40), default);
+        Check(app.Starts == 2, "Explicit monitor-only configuration still prevents startup.");
+        options = options with { Enabled = false };
+        var calls = client.Calls;
+        await monitor.PollAsync(now.AddMinutes(12), default);
+        Check(client.Calls == calls && monitor.Current.Connection == "Disabled" && monitor.Current.Playback.Title is null,
+            "Disabling monitoring stops polling and clears stale metadata without closing Spotify.");
+        options = options with { Enabled = true, StartMinimized = false }; client.Failure = new SpotifyApiException("forbidden", HttpStatusCode.Forbidden);
+        await monitor.PollAsync(now.AddMinutes(13), default);
+        Check(monitor.Current.Connection == "AuthorizationRequired" && monitor.Current.NextCheckUtc >= now.AddMinutes(18), "Revoked or unavailable authorization backs off without a login prompt.");
+        client.Failure = new OperationCanceledException();
+        using var cancelled = new CancellationTokenSource(); cancelled.Cancel();
+        try { await monitor.PollAsync(now.AddMinutes(20), cancelled.Token); throw new Exception("Cancellation ignored."); }
+        catch (OperationCanceledException) { Check(true, "Monitoring honors shutdown cancellation."); }
+    }
+
+    internal static async Task Live()
+    {
+        await using var monitor = new SpotifyMonitor(() => new() { StartMinimized = false });
+        await monitor.PollAsync(DateTimeOffset.UtcNow, default);
+        Console.WriteLine(JsonSerializer.Serialize(monitor.Current));
+        Check(monitor.Current.Connection == "Connected", "Live Spotify account playback lookup succeeded without changing playback or showing UI.");
+    }
+
+    private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+    private sealed class Handler : HttpMessageHandler
+    {
+        internal Queue<Func<HttpRequestMessage, HttpResponseMessage>> Replies = new();
+        internal int Calls;
+        internal string? Bearer;
+        internal List<string> Methods = [], Addresses = [];
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Calls++; Methods.Add(request.Method.Method); Addresses.Add(request.RequestUri!.AbsoluteUri);
+            if (request.Headers.Authorization is { } auth) Bearer = auth.Parameter;
+            return Task.FromResult(Replies.Dequeue()(request));
+        }
+    }
+    private sealed class Client : ISpotifyPlaybackClient
+    {
+        internal SpotifyPlayback? Playback;
+        internal Exception? Failure;
+        internal int Calls;
+        public Task<SpotifyPlayback?> ReadAsync(CancellationToken cancellation) { Calls++; return Failure is null ? Task.FromResult(Playback) : Task.FromException<SpotifyPlayback?>(Failure); }
+    }
+    private sealed class Application : ISpotifyApplication
+    {
+        internal int[] Ids = [];
+        internal int Starts;
+        public int[] ProcessIds() => Ids;
+        public void StartMinimized(SpotifyOptions options) => Starts++;
+    }
+    private sealed class BlockingClient : ISpotifyPlaybackClient
+    {
+        internal TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal bool Cancelled;
+        public async Task<SpotifyPlayback?> ReadAsync(CancellationToken cancellation)
+        {
+            Started.TrySetResult();
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, cancellation); return null; }
+            catch (OperationCanceledException) { Cancelled = true; throw; }
+        }
+    }
+    private static void Check(bool condition, string message) { if (!condition) throw new Exception(message); Console.WriteLine("PASS " + message); }
+}

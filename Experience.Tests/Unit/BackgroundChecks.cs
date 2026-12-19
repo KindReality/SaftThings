@@ -102,6 +102,9 @@ internal static class BackgroundChecks
         var fades = surface.Fades.Count;
         players[4].Playing.TrySetException(new InvalidOperationException("YouTube error 150")); await Until(() => reports.Contains("youtube.failed"));
         Check(players[4].Disposed && surface.Fades.Count == fades, "A blocked YouTube video is reported and remains covered by black.");
+        manager.Handle(surface, first with { RequestId = "configuration-source-change" }); await Until(() => players.Count == 6);
+        await manager.ReleaseAsync(surface.DisplayName, CancellationToken.None);
+        Check(players[5].Disposed && !manager.Active(surface.DisplayName), "Selecting a configured G-Force/capture background cancels a pending YouTube source and releases its owned browser.");
     }
     private sealed class Surface : IBackgroundSurface
     {

@@ -4,6 +4,22 @@ internal static class TestSuites
 {
     public static async Task RunAsync(string[] arguments)
     {
+        if (arguments.SequenceEqual(["--home-assistant-host"])) { await HomeAssistantBackgroundChecks.HostSmoke(); return; }
+        if (arguments.SequenceEqual(["--home-assistant-background"])) { await HomeAssistantBackgroundChecks.Run(); return; }
+        if (arguments.Length == 2 && arguments[0] == "--home-assistant-connect") { await HomeAssistantBackgroundChecks.Connect(arguments[1]); return; }
+        if (arguments.SequenceEqual(["--capture"])) { await CaptureChecks.Run(); return; }
+        if (arguments.SequenceEqual(["--capture-host-live"])) { await CaptureChecks.HostLive(); return; }
+        if (arguments.SequenceEqual(["--capture-live"])) { await CaptureChecks.Live(); return; }
+        if (arguments.SequenceEqual(["--capture-synthetic"])) { await CaptureChecks.Live(fake: true); return; }
+        if (arguments.SequenceEqual(["--background-manager"])) { await BackgroundChecks.Run(); return; }
+        if (arguments.SequenceEqual(["--matrix"])) { await MatrixChecks.Run(); return; }
+        if (arguments.SequenceEqual(["--matrix-live"])) { MatrixChecks.Live(); return; }
+        if (arguments.SequenceEqual(["--companion-process"])) { await CompanionProcessChecks.Run(); return; }
+        if (arguments.SequenceEqual(["--application-navigation"])) { await ConfigurationHotkeyChecks.Run(sharedConfiguration: false); return; }
+        if (arguments.Length==2 && arguments[0]=="--clickthrough-target") { ClickThroughChecks.RunTarget(arguments[1]); return; }
+        if (arguments.SequenceEqual(["--clickthrough"])) { await ClickThroughChecks.Run(); return; }
+        if (arguments.SequenceEqual(["--spotify"])) { await SpotifyChecks.Run(); return; }
+        if (arguments.SequenceEqual(["--spotify-live"])) { await SpotifyChecks.Live(); return; }
         if (arguments.SequenceEqual(["--background"])) { await BackgroundChecks.Run(); await BackgroundGpuChecks.Run(); return; }
         if (arguments.SequenceEqual(["--youtube-browser"])) { await YouTubeBrowserChecks.Run(); return; }
         if (arguments.SequenceEqual(["--youtube-controls"])) { await YouTubeControlHardwareChecks.Run(); return; }
@@ -321,6 +337,7 @@ internal static class TestSuites
             IdleMouseCursorChecks.Run();
             DisplayBackgroundChecks.Run();
             await BackgroundPersistenceChecks.Run();
+            await SpotifyChecks.Run();
             BackgroundSelectionChecks.Run();
             await ScreenTransparencyChecks.Run();
             await ScreenPerspectiveCropChecks.Run();
@@ -331,6 +348,7 @@ internal static class TestSuites
             await ConfigurationServiceChecks.Run();
             await ConfigurationHotkeyChecks.Run();
             await ApplicationLifetimeChecks.Run();
+            await CompanionProcessChecks.Run();
             SingleInstanceChecks.Run();
             await UdpListenerChecks.Run();
             await BroadcastChecks.Run();

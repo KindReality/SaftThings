@@ -34,6 +34,12 @@ internal sealed class VisualizationManager : IAsyncDisposable
     }
     private readonly Dictionary<string, Instance> _instances = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _externalBackgrounds = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ScreenOptions SpotifyVisualization = new()
+    {
+        Id = "spotify-visualization", Name = "G-Force", Type = "visualization"
+    };
+    internal string? SpotifyDisplay { get; set; }
+    internal bool SpotifyInFront { get; set; }
     internal Task SuppressAsync(string display, bool suppressed)
     {
         if (!suppressed) { _externalBackgrounds.Remove(display); return Task.CompletedTask; }
@@ -90,9 +96,11 @@ internal sealed class VisualizationManager : IAsyncDisposable
         foreach (var window in windows)
         {
             if (_externalBackgrounds.Contains(window.DisplayName)) continue;
-            var definition = options.ScreensFor(window.DisplayName).FirstOrDefault(s => s.IsVisualization);
+            var spotify = string.Equals(SpotifyDisplay, window.DisplayName, StringComparison.OrdinalIgnoreCase);
+            var definition = options.ScreensFor(window.DisplayName).FirstOrDefault(s => s.IsVisualization)
+                ?? (spotify ? SpotifyVisualization : null);
             var display = Forms.Screen.AllScreens.FirstOrDefault(s => s.DeviceName.Equals(window.DisplayName, StringComparison.OrdinalIgnoreCase));
-            if (definition is null || display is null || !window.Visible || window.State is RendererState.Failed or RendererState.Starting)
+            if (definition is null || display is null || window.State is RendererState.Failed or RendererState.Starting)
                 continue;
             desired.Add(window.DisplayName);
             if (!_instances.TryGetValue(window.DisplayName, out var state))
@@ -145,6 +153,30 @@ internal sealed class VisualizationManager : IAsyncDisposable
                 {
                     state.Polling = true;
                     _tasks.Run(_ => PollControlAsync(window.DisplayName, state), "Enforce visualization automatic changes off");
+                }
+                if (spotify && SpotifyInFront)
+                {
+                    GForceWindow.Hide(process.Id);
+                    if (state.Fullscreen == 0) state.Started = now;
+                    continue;
+                }
+                if (definition == SpotifyVisualization)
+                {
+                    var visualizer = GForceWindow.Find(process.Id, GForceWindow.MainClass, includeHidden: true);
+                    if (visualizer == 0)
+                    {
+                        if (now - state.Started > TimeSpan.FromSeconds(30))
+                            throw new TimeoutException("G-Force window did not become ready.");
+                        continue;
+                    }
+                    if (state.Fullscreen == 0 || GForceWindow.Bounds(visualizer) != display.Bounds)
+                        GForceWindow.PlaceBorderless(visualizer, display.Bounds);
+                    if (GForceWindow.Find(process.Id, GForceWindow.MainClass) == 0)
+                        GForceWindow.ShowWithoutActivation(visualizer);
+                    if (state.Fullscreen == 0)
+                        Telemetry.Info("SpotifyVisualizationReady", new { window.DisplayName, ProcessId = process.Id });
+                    state.Fullscreen = visualizer;
+                    continue;
                 }
                 var fullscreen = GForceWindow.Find(process.Id, GForceWindow.FullscreenClass);
                 if (fullscreen == 0)

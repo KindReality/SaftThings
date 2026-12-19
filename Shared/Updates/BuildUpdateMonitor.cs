@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
+using PhotoBooth.Configuration;
 using PhotoBooth.Diagnostics;
 
 namespace PhotoBooth.Updates;
@@ -13,6 +14,7 @@ public sealed class BuildUpdateMonitor : IAsyncDisposable
     private readonly SemaphoreSlim _manualSignal = new(0, 1), _restartGate = new(1, 1);
     private readonly Task _worker, _manualWorker;
     private readonly string _application, _source, _runtime, _running;
+    private readonly string _manualMode = Path.Combine(ApplicationPaths.DataRoot(), "Updates", "manual-deployment");
     private readonly UpdateStability _stability = new(TimeSpan.FromSeconds(5));
     private string? _lastWarning;
     private readonly bool _watchBuild;
@@ -42,6 +44,8 @@ public sealed class BuildUpdateMonitor : IAsyncDisposable
         if (!_watchBuild)
             Telemetry.Warning("BuildUpdateMonitoringDisabled", new { Reason = "Run the restart CMD to use a local application copy.", Source = _source });
         else Telemetry.Info("BuildUpdateMonitoringStarted", new { Source = _source, PollSeconds = 1, SettleSeconds = 5 });
+        if (File.Exists(_manualMode))
+            Telemetry.Info("AutomaticBuildUpdatesPaused", new { Application = _application });
         _worker = Task.Run(RunAsync);
         _manualWorker = Task.Run(RunManualAsync);
     }
@@ -55,6 +59,7 @@ public sealed class BuildUpdateMonitor : IAsyncDisposable
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(1), _stop.Token).ConfigureAwait(false);
+                if (File.Exists(_manualMode)) { _stability.Reset(); continue; }
                 if (DeferAutomaticRestart() || !_watchBuild || clock.Elapsed < retryAt) continue;
                 // Script-only changes are updates too. The manifest is published last.
                 var manifest = File.ReadAllText(Path.Combine(_source, BuildUpdatePackage.ManifestName));
@@ -107,6 +112,7 @@ public sealed class BuildUpdateMonitor : IAsyncDisposable
         try
         {
             _stop.Token.ThrowIfCancellationRequested();
+            if (!manual && File.Exists(_manualMode)) return;
             var script = Path.Combine(_runtime, _application == "Controller" ? "Restart-Controller.ps1" : "Restart-Experience.ps1");
             if (!File.Exists(script)) throw new IOException("Local restart script is missing. Run install.cmd to repair it.");
             var start = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),

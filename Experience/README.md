@@ -1,6 +1,6 @@
 # Experience
 
-Experience renders media and editable screen layers using Direct3D 11. It uses UDP 54242 for events and UDP 54243 for commands; ExperienceDeviceName selects the receiving computer alias or hostname.
+Experience renders media and editable screen layers using Direct3D 11. It uses UDP 42000 for events and UDP 42001 for commands; ExperienceDeviceName selects the receiving computer alias or hostname.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for source organization, thread/resource ownership, configuration migrations, shutdown, and test suites.
 
@@ -11,6 +11,8 @@ The former G-Force inverse mask is now a **global background mask**, shared by G
 YouTube also supports **Pause YouTube**, **Resume YouTube**, **Stop YouTube**, and **Restart YouTube**. Pause retains the visible frame and current position; resume continues from there. Restart seeks the current video to zero, or reopens the last video after stop within the same Experience session. These controls need no media URL and preserve sound/loop settings. Repeated play announcements and standby restore retain an explicit pause. Stop keeps the existing fade/close/restore-background behavior. Example: `./Send-Experience.ps1 -Experience youtube -Command pause`; substitute `resume`, `stop` or `restart`. Verify with `Experience.Tests --background`, `--youtube-controls` and `Controller.Tests --background`.
 
 Video screens accept `command:"fadeOut"` and `command:"fadeIn"` with required `durationSeconds`. They fade to transparent or back to full opacity, revealing the configured display background and lower layers while playback continues. Screen opacity holds until the next fade command, including across new videos and loops. Use existing screen/wildcard/role targets; media-bound screens support these commands too. Chroma key and ordinary playback transitions remain independent. Existing priority arbitration still applies. See [the protocol](../NETWORKING.md#video-screen-fades).
+
+In configuration mode, empty transparent background areas pass mouse clicks to applications beneath Experience, including its YouTube window. Native window regions retain editable video/mat/LED geometry, point/edge handles, captions and the selected item's HUD; they retain the global mask's opaque exterior. This is geometry-based, so transparent/chroma-keyed pixels inside a video outline still belong to that editable screen. No GPU pixel readback, capture or software video composition is added. Input regions update on geometry/selection/layout changes, not on video frames. Drags, text editing, submenus and brief selection/save flashes temporarily retain the full input surface. Solid backgrounds and background fades block click-through; leaving configuration restores ordinary input behavior. Screen creation while pointing into a transparent background uses that display as its context. Verify real cross-process mouse delivery with `Experience.Tests --clickthrough`.
 
 Command-line example: `./Send-Experience.ps1 -Device '*' -Command fadeOut -DurationSeconds 1.5 -Screen 'Projector/screen1'`. Use `-Command fadeIn` to restore visibility; `-Roles 'Front'` can replace `-Screen`.
 
@@ -42,7 +44,9 @@ Experience uses the Controller on this computer. Run Controller on the same Wind
 
 Use the Start Menu shortcut for normal local startup, including offline operation. To explicitly refresh from the source, use **Restart-Experience.cmd** in `%SaftThings%\Experience`; it verifies a complete package before stopping the existing instance, updates the local runtime and durable package cache, and leaves media/configuration/logs intact. The working shared settings are in `%SaftThings%\Configuration\Experience`, with a live local cache. See [installation](../INSTALLATION.md) for paths and recovery.
 
-**Ctrl+Shift+C** toggles configuration mode in both Experience and Controller on the same Windows desktop; press it again to leave. Experience receives focus on entry when running. In configuration mode, **C** switches to Controller, **X** restarts Experience from the verified OneDrive build and other editing letters retain their functions. **E** is reserved for switching from Controller to Experience. Letter shortcuts are released while typing and outside configuration mode.
+**Ctrl+Shift+C** toggles configuration mode in both Experience and Controller on the same Windows desktop; press it again to leave. Experience receives focus on entry when running. In configuration mode, **C** switches to Controller and **E** on Experience invokes Controller's coordinated Minimize action for both apps. In Controller, **E** switches to Experience and **C** minimizes only Controller, leaving presentation running. **X** restarts Experience from its verified package. Letter shortcuts are released while typing, while a configuration submenu is open, and outside configuration mode.
+
+Experience also supervises Controller once per second, using the same companion monitor as Controller's Experience supervision. `ControllerSupervisionEnabled` defaults to `true`; disabling it or `LocalController.Enabled` prevents automatic Controller starts. The monitor launches the verified local runtime or cached package with `-UseCached -StartIfNotRunning`, so recovery does not require the deployment share. Failed starts retry after 30 seconds without a permanent attempt limit. Startup scripts serialize recovery with updates and never replace a companion that has already appeared. Application shutdown cancels and drains supervision first, so the normal Shutdown-both action can close both apps. Development preview disables both supervision directions for isolation.
 
 **B** makes any solid background transparent immediately on the display under the pointer. If the background is already transparent, **B** opens a persistent color prompt without changing the background: press **B** again for opaque black or **W** for opaque white. The choice applies to the display where the prompt opened, even if the mouse moves to another display. W is only captured while the prompt is open. While this submenu is open, the HUD shows only B: black, W: white and Esc: cancel. Other application shortcuts and geometry/framing gestures are ignored. Esc leaves the background unchanged and restores the normal HUD. The background remains transparent until a color is chosen; chosen changes save immediately. Leaving configuration mode or a remote change to the target background cancels the pending choice. Other solid colors can still be set in the configuration file. For point editing on the focused display, **R** resets and **Z** undoes. Control and Alt are not needed in configuration mode. Tab, arrows, Enter, and Escape retain their existing functions; Shift still selects larger arrow steps or reverses Tab order.
 
@@ -62,7 +66,7 @@ Experience creates a separate window for every connected display, transparent un
 
 ## UDP commands
 
-Broadcast one UTF-8 JSON object per datagram to IPv4 UDP command port **54243**; events use **54242** (configurable), up to 1200 bytes. Every message requires `device`, `source` and a unique `requestId`. `device` is the destination computer's configured `DeviceName`, falling back to its hostname; `*` explicitly targets everyone. Matching ignores case and surrounding whitespace. Missing destinations are rejected. Commands are anonymous, without authentication or acknowledgements. Delivery is best effort. See [the shared networking guide](../NETWORKING.md) for events, configuration and migration.
+Broadcast one UTF-8 JSON object per datagram to IPv4 UDP command port **42001**; events use **42000** (configurable), up to 1200 bytes. Every message requires `device`, `source` and a unique `requestId`. `device` is the destination computer's configured `DeviceName`, falling back to its hostname; `*` explicitly targets everyone. Matching ignores case and surrounding whitespace. Missing destinations are rejected. Commands are anonymous, without authentication or acknowledgements. Delivery is best effort. See [the shared networking guide](../NETWORKING.md) for events, configuration and migration.
 
 Retries with the same `requestId` and logical `source` are suppressed for `RequestDeduplicationSeconds` (default 60), even when sender IP or port changes. Use a new ID for each distinct command, including commands for different displays/channels. The bounded cache holds at most 4096 IDs; restarting clears it. Requests later rejected for unavailable media/outputs require a new ID to try again. Retention must cover RequestLifetimeSeconds. Our senders make three identical attempts 75 ms apart and include a ten-second local processing budget. Default messages do not require synchronized clocks. The application sends no UDP replies.
 
@@ -219,8 +223,8 @@ File changes reload after a 75 ms debounce using background file I/O, with a one
 | AudioTransitionOutSeconds | 3 | Standalone audio volume fade-out duration |
 | VideoDirectory | Media | Local video directory, relative to the local Experience profile or absolute on a local disk |
 | AudioDirectory | Media | Local audio directory, relative to the local Experience profile or absolute on a local disk |
-| UdpEventsPort | 54242 | IPv4 UDP events destination/listen port |
-| UdpCommandsPort | 54243 | IPv4 UDP commands destination/listen port |
+| UdpEventsPort | 42000 | IPv4 UDP events destination/listen port |
+| UdpCommandsPort | 42001 | IPv4 UDP commands destination/listen port |
 | DeviceName | empty | Computer alias; blank uses hostname; applies live |
 | UdpBroadcastAddress | 255.255.255.255 | Broadcast destination for senders |
 | UdpInterfaceAddress | empty | Dedicated LAN's local IPv4 address; empty broadcasts on every active IPv4 subnet |
@@ -368,7 +372,7 @@ Topmost enforcement raises without taking focus when playback starts/media opens
 
 ## Verification
 
-Experience is isolated from Experience: its executable, mutex, logs, and default UDP port are distinct. Camera and Experience use UDP 54242 for events and UDP 54243 for commands; ExperienceDeviceName selects the receiving computer alias or hostname. No C++ rewrite is required for this prototype.
+Experience is isolated from Experience: its executable, mutex, logs, and default UDP port are distinct. Camera and Experience use UDP 42000 for events and UDP 42001 for commands; ExperienceDeviceName selects the receiving computer alias or hostname. No C++ rewrite is required for this prototype.
 
 Run `dotnet run --project Experience.Tests/Experience.Tests.csproj` for routing, protocol, sample isolation, fades, duration and configuration regression checks. With Experience stopped, `Experience/Verify-Outputs.ps1` exercises all currently connected displays and active audio devices with silent audio and muted video, then restores configuration and leaves Experience running. It verifies endpoint initialization, not audible output quality or physical cable routing. Hardware with more than two channels still requires physical commissioning.
 
@@ -406,7 +410,7 @@ Experience controls its owned G-Force Standalone directly over local TCP without
 
 `TransitionSeconds`, `ChangeDelaySeconds`, `ParticleDurationSeconds` and `SpriteDurationSeconds` default to JSON `null`, preserving G-Force's behavior. Zero means immediate/zero explicitly. Times are seconds, from 0 through 3600. Configuration edits apply live; timing-only edits preserve the current selections. Invalid catalog names retain the existing running visualizer and are logged until corrected. Startup fills missing configuration fields while preserving supplied values. Experience owns fullscreen placement; there are no preset, script, overlay, screenshot, slideshow or interval command/configuration controls.
 
-UDP commands use the existing device routing, command port 54243, display/screen targeting, context and retry deduplication:
+UDP commands use the existing device routing, command port 42001, display/screen targeting, context and retry deduplication:
 
 ```json
 {
@@ -465,6 +469,16 @@ A separate one-second watchdog reads thread-safe progress counters without calli
 
 The regular `Health` record now includes independent renderer snapshots: actual frame/present counters and ages, last known media position, media path, screen/request identity, native/managed worker thread IDs, current operation and pending command count. A stale `Playing` state alone is not treated as proof of progress.
 
+### Spotify monitoring
+
+Experience monitors Spotify without adding an overlay, screen type or Controller UI. `Health.Spotify` contains the local application's running state and process IDs, account playback title/artist/album/progress, active Connect device, connection state, freshness and check times. `SpotifyPlaybackChanged` records track/device and play/pause changes; progress updates remain in health snapshots instead of producing a log entry every poll. A remote device such as a phone is reported independently of whether Spotify is running on this Windows session.
+
+`Spotify` settings are `Enabled` (default `true`), `PollIntervalSeconds` (default `15`, minimum `5`), `StartMinimized` (default `true`), and optional `ExecutablePath`. Setting `StartMinimized` to `false` limits the monitor to observation. By default it requests startup/restart if no Spotify process exists in this Windows session, with at least 30 seconds between launch attempts. It uses the classic executable or registered `spotify:` handler for the Store edition. Windows/vendor startup behavior determines whether the minimized launch request is honored. Existing Spotify windows are never repositioned or hidden, and Spotify is not terminated when Experience exits.
+
+Connect the account first using [the development connection helper](../Development/SpotifyConnection.md). Its current-user DPAPI session at `%LOCALAPPDATA%\SaftThings\Spotify\authorization.dat` is reused, including by a preview running as the same Windows user; it is not copied to other machines or shared with deployment/configuration. A machine with no authorization makes no Spotify API requests and opens no sign-in window. The monitor only reads playback and renews OAuth tokens; it does not start music, transfer playback, control volume or modify the queue. HTTP401 gets one token-renewal retry; authorization errors, network failures and HTTP429 back off, honoring `Retry-After`. Old metadata is explicitly marked stale during failures. Network monitoring runs on a separate task and is cancelled on shutdown.
+
+Focused checks: `dotnet run --project Experience.Tests -c Release -- --spotify`. `--spotify-live` reads the current Windows user's authorized account once and reports the monitor snapshot without starting or controlling Spotify.
+
 On a stall or renderer shutdown timeout, Experience saves a JSON context snapshot and a native thread minidump under its **local runtime** `logs\Experience\diagnostics` (normally `%LOCALAPPDATA%\SaftThings\Logs\Experience\diagnostics`). Capture uses a separate `Experience.exe --capture-renderer-dump` helper before normal startup, configuration loading or single-instance acquisition; it requires no SDK or administrator prompt. The helper verifies the target's process start time, session and executable path. Dumps contain thread stacks, thread information and modules, not a full memory heap; they may still contain stack-local data and are diagnostic artifacts rather than media. They are never announced, shared or uploaded by the app.
 
 Capture is limited to two attempts per application session, with three hostname-prefixed capture sets retained locally. It times out after twenty seconds and logs failures; a renderer shutdown timeout allows up to five additional seconds for evidence capture before exit. Existing configuration, media, firewall rules and share permissions are unchanged. Native dump limitations mean a managed heap dump or live stack trace may still be needed to identify the root cause.
@@ -489,3 +503,50 @@ Repeated presentation-buffer waits have a five-second overall deadline. Fault/sh
 `SoftwareVideoDecoding` (default `false`, restart required) selects a diagnostic software decode/processing path with cached CPU bitmaps uploaded into the existing GPU renderer. Shaders, mats and presentation remain on D3D11. Configuration, playback openings, performance records and per-screen diagnostic health identify the selected path. See [software decoding comparison instructions](Video/SoftwareDecodingDiagnostics.md) for controlled testing and interpretation; this is not an established fix for native driver lock waits.
 
 Targeted checks: `Experience.Tests -- --renderer-safety` covers presentation deadlines, production ownership checks, decoder cleanup after an injected presentation exception, unlimited repeated recovery and failed-launch backoff. `--renderer-diagnostics` blocks a real rendering worker and verifies independent detection/restart notification and subsequent progress after release. `--renderer-soak` runs three videos for one minute while repeatedly changing geometry, overlays, mats, playback and screen membership. Set `EXPERIENCE_DIAGNOSTIC_TEST_VIDEO` to a local MP4 (a short looping clip exercises more loop boundaries). These tests use isolated windows and do not edit deployed configuration or media. They cannot establish that every driver/native failure is resolved.
+
+
+### HDMI matrix
+
+Experience owns configured external devices. The initial driver supports the MT-VIKI MT-HD44L/FHDM44MSAG 4x4 matrix over USB RS-232 only. Add this to the owning machine's Experience configuration (generic defaults remain empty):
+
+```json
+"ExternalDevices": [
+  { "Name": "matrix", "Type": "mtVikiHdmiMatrix", "Port": "COM20", "Enabled": true }
+]
+```
+
+COM20 is ALPHA's port, not a default for other machines. The driver uses 115200/8N1, no handshake, DTR/RTS off, ASCII CRLF. Startup/reconnect sends `PING`, `GetSW`, and `GetOutput`; it preserves existing routing and output-enable state. Status is polled every ten seconds. An unavailable connection is retried every five seconds; offline commands fail immediately and are never replayed when it reconnects. Controller excludes all configured external-device ports, including disabled entries, from Arduino discovery and explicit Arduino connections. Configuration read failures prevent new serial probing.
+
+Routing uses the normal UDP command envelope targeting the owning Experience by name, with `experience: "device"`, `peripheral: "matrix"`, `command: "route"`, and `routes: [{"output":1,"input":4}]`. Inputs/outputs are 1-4. Include multiple unique outputs to change several routes; omitted outputs are preserved. `command: "status"` omits `routes` and performs reads only. There is no wildcard destination, role routing, playback priority lease, raw serial command, or network transport for these devices.
+
+One background worker owns each connection; serial communication never runs on rendering/UI threads. Its queue is bounded to 32 pending commands. The newest accepted route wins per output; older pending/in-flight batches skip superseded outputs, preserving nonconflicting ones. A serial write already in progress finishes before a newer write can follow. Each operation reads hardware state and verifies its routing; a mismatch is a failure. Read timeouts are two seconds per query, writes 500 ms, and shutdown checks cancellation between 100 ms read timeouts.
+
+`device.commandCompleted`, `device.commandFailed`, and `device.commandSuperseded` are ordinary broadcast events with input/peripheral, command, originating commandRequestId, routes, output-enable state, reason, scene/playlist context, and causal ancestry. `stateVerified` is true only for completed results; failed/superseded results may contain the last observed state. Capability availability is announced in the existing Experience discovery inventory; detailed state/freshness appears under `Health.ExternalDevices`. Failures do not stop Experience.
+
+Focused checks: `Experience.Tests --matrix`; `--matrix-live` identifies COM20, reads its state, and exercises a no-op route without changing the hardware mapping. No EDID, HDCP, output-enable writes, reset, or presets are implemented.
+
+
+### HDMI capture background
+
+In configuration mode press **A, then C** to add a full-display capture background on the current display. Plain C still switches to Controller. Capture is visible through Experience's transparency beneath video/mat screens, using the same fixed, editable outside mask as G-Force. Selecting capture or G-Force replaces the background source while preserving mask identity/geometry; black/white backgrounds stop the source and retain the mask. One capture background is supported per Experience instance. YouTube temporarily suppresses capture and releases its input; stopping YouTube restores the configured source.
+
+`Capture` settings: `VideoDeviceName` (empty prefers the only physical USB input, then the only video input; otherwise specify a unique name), `AudioDeviceName` (empty uses the unique paired audio input), `Mute` (default true), `Volume` (0-100, default 100), and optional browser `ExecutablePath`. Device enumeration does not activate a default webcam. Muted capture requests video only; unmuting opens the selected/paired capture audio input, and muting releases it without restarting video. Playback uses the Windows default audio output. Capture input selection is independent of the app's output-speaker roles. Chrome's appended USB ID suffix is ignored when matching input labels.
+
+An owned Chrome/Edge process renders the capture stream directly using the browser media/GPU pipeline; frames do not round-trip through .NET CPU bitmaps. It prefers 1920x1080 at 30 fps, bounded at 60 fps, subject to device capabilities. Camera/microphone permission is granted only to the generated 127.0.0.1 page origin in the separate `%LOCALAPPDATA%\SaftThings\Capture\BrowserProfiles` profile (Preview has its own data root). Existing browser profiles/policies are untouched. Each display has a random local page route and an exclusive profile lock, and the owned process tree closes with Experience. No fake-device flags are used in production.
+
+Minimize/standby closes the capture process and releases its inputs; restore reopens it. Display removal and deleting the background also release it. Capture restarts after an exited/erroring player, a 30-second initial-frame timeout, or ten seconds without reported frame progression; retries back off from 5 to 30 seconds. `CaptureStarting`, `CapturePlaybackConfirmed`, `CapturePlaybackFailed`, and `Health.Capture` provide diagnostics without a separate overlay.
+
+Focused checks: `Experience.Tests --capture` for configuration, masks, source lifecycle, mute, scoped permissions and shortcuts; `--capture-live` for physical USB frames and paired audio (test volume zero); `--capture-host-live` for actual Experience display/mat integration; `--background-manager` for YouTube source/control regression checks. Live checks must run in a native interactive Windows session; packaged terminal AppData redirection can hide preferences from the external browser. Tests stop their owned players afterward.
+
+
+### Home Assistant background
+
+Press **A, then H** in configuration mode to create a full-display Home Assistant background on the current display. Set `HomeAssistant.DashboardUrl` to the dashboard's complete HTTP/HTTPS URL first; `HomeAssistant.ExecutablePath` optionally selects Chrome/Edge. Generic installation defaults leave the URL empty. URLs with embedded username/password credentials are rejected. ALPHA's machine configuration selects the existing Nexus dashboard; no Home Assistant server configuration or dashboard files are changed.
+
+This uses the same separate browser/window ownership as YouTube and Capture. One Home Assistant source is supported per Experience instance. It appears beneath foreground videos/mats, automatically makes its display transparent, and uses the shared outside mask. Switching to/from G-Force or Capture preserves mask geometry and identity. Black/white background selection stops the browser while retaining that mask. YouTube temporarily suppresses the configured source; stopping YouTube restores it.
+
+The dedicated browser profile is `%LOCALAPPDATA%\SaftThings\HomeAssistant\BrowserProfile`. Sign in once to Home Assistant in this profile. It remains local to the Windows user, is shared between preview and installed Experience, and has an exclusive lease. Passwords/tokens are not copied from another browser, placed in configuration, or synchronized through the deployment share. Existing browser windows/profiles are untouched. Only the owned browser process tree is closed when this source stops.
+
+Minimize/standby hides the same browser, retaining dashboard state and authentication; restore returns it to its display. Deleting the source, disconnecting its display, changing its URL/browser, or shutting down Experience closes its owned window. A closed/unresponsive browser or a missing window after 30 seconds triggers restart attempts with 5-30 second backoff, without a retry limit. Home Assistant's own frontend handles server connectivity. `HomeAssistantStarting`, `HomeAssistantWindowReady`, `HomeAssistantBackgroundFailed`, and `Health.HomeAssistant` describe browser health; WindowReady does not assert that login is complete or that HA's live connection is healthy.
+
+Focused checks: `Experience.Tests --home-assistant-background` (configuration, masking, source replacement, standby and shortcuts); `--home-assistant-host` (real browser/Experience integration using a loopback fixture); `--home-assistant-connect <dashboard URL>` (open the dedicated sign-in browser; close it after signing in). Browser integration/sign-in must run from a native interactive Windows session so AppData is not redirected by a packaged terminal. These checks do not click Home Assistant device controls or issue server commands.

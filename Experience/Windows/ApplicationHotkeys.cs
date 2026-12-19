@@ -8,6 +8,24 @@ namespace Experience;
 internal sealed class ApplicationHotkeys(Action toggleConfiguration, Action restart, Action toggleBackground, Func<bool>? isFocused = null) : Forms.NativeWindow, IDisposable
 {
     internal const int ConfigurationId = 0x584B, RestartId = 0x5858, BackgroundId = 0x5842;
+    private const int SpotifyViewId = 0x5896;
+    private bool _spotifyViewRegistered;
+    internal Action? ToggleSpotifyView { get; set; }
+
+    internal void RegisterSpotifyView(bool active)
+    {
+        if (Handle == 0 || _spotifyViewRegistered == active) return;
+        if (active)
+            Register(SpotifyViewId, 0x53, 0x4006, "Ctrl+Shift+S", "SpotifyViewHotkey", ref _spotifyViewRegistered, []);
+        else
+        {
+            UnregisterHotKey(Handle, SpotifyViewId);
+            _spotifyViewRegistered = false;
+        }
+    }
+    internal const int MinimizeApplicationsId = 0x5893;
+    public Action? MinimizeApplications { get; set; }
+    private bool _minimizeRegistered;
     internal const int PerspectiveId = 0x5850;
     public Action? ChoosePerspective
     {
@@ -19,6 +37,12 @@ internal sealed class ApplicationHotkeys(Action toggleConfiguration, Action rest
     private bool _cancelRegistered;
     private ConfigurationSubmenu _submenu;
     internal const int AddId = 0x5841, VideoId = 0x5856;
+    internal const int HomeAssistantId = 0x5895;
+    public Action? AddHomeAssistantScreen { get; set; }
+    private bool _homeAssistantRegistered;
+    internal const int CaptureId = 0x5894;
+    public Action? AddCaptureScreen { get; set; }
+    private bool _captureRegistered;
     internal const int VisualizationId = 0x5847;
     public Action? AddVisualizationScreen { get; set; }
     private bool _visualizationRegistered;
@@ -130,6 +154,8 @@ internal sealed class ApplicationHotkeys(Action toggleConfiguration, Action rest
             {
                 if (AddVideoScreen is not null) Register(VideoId, 0x56, LetterModifiers, "V", "AddVideoScreenHotkey", ref _videoRegistered, unavailable);
                 if (AddMatScreen is not null) Register(MatId, 0x4D, LetterModifiers, "M", "AddMatScreenHotkey", ref _matRegistered, unavailable);
+                if (AddHomeAssistantScreen is not null) Register(HomeAssistantId, 0x48, LetterModifiers, "H", "AddHomeAssistantScreenHotkey", ref _homeAssistantRegistered, unavailable);
+                if (AddCaptureScreen is not null) Register(CaptureId, 0x43, LetterModifiers, "C", "AddCaptureScreenHotkey", ref _captureRegistered, unavailable);
                 if (AddVisualizationScreen is not null) Register(VisualizationId, 0x47, LetterModifiers, "G", "AddVisualizationScreenHotkey", ref _visualizationRegistered, unavailable);
                 if (AddLedScreen is not null) Register(LedId, 0x4C, LetterModifiers, "L", "AddLedScreenHotkey", ref _ledRegistered, unavailable);
             }
@@ -142,6 +168,8 @@ internal sealed class ApplicationHotkeys(Action toggleConfiguration, Action rest
         }
         var modifiers = configurationMode ? LetterModifiers : Modifiers;
         Register(ConfigurationId, 0x43, modifiers, "C", "ApplicationSwitchHotkey", ref _configurationRegistered, unavailable);
+        if (MinimizeApplications is not null)
+            Register(MinimizeApplicationsId, 0x45, LetterModifiers, "E", "MinimizeApplicationsHotkey", ref _minimizeRegistered, unavailable);
         if (configurationMode)
         {
             if (CopyScreen is not null)
@@ -211,6 +239,11 @@ internal sealed class ApplicationHotkeys(Action toggleConfiguration, Action rest
 
     protected override void WndProc(ref Forms.Message message)
     {
+        if (message.Msg == 0x0312 && !_disposed && _spotifyViewRegistered && message.WParam == SpotifyViewId)
+        {
+            ToggleSpotifyView?.Invoke();
+            return;
+        }
         if (message.Msg == 0x0312 && !_disposed && (isFocused?.Invoke() ?? PhotoBooth.Windows.ConfigurationShortcut.ApplicationFocused))
         {
             // Mode changes can leave old shortcut messages queued. Match the current chord.
@@ -260,6 +293,11 @@ internal sealed class ApplicationHotkeys(Action toggleConfiguration, Action rest
                 toggleConfiguration();
                 return;
             }
+            if (message.WParam == MinimizeApplicationsId && key == 0x45 && _minimizeRegistered)
+            {
+                MinimizeApplications?.Invoke();
+                return;
+            }
             if (message.WParam == RestartId && key == 0x58 && _restartRegistered)
             {
                 restart();
@@ -302,6 +340,8 @@ internal sealed class ApplicationHotkeys(Action toggleConfiguration, Action rest
             }
             if (message.WParam == ScreenPropertiesId && key == 0x0D && _propertiesRegistered)
             { EditScreenProperties?.Invoke(); return; }
+            if (message.WParam == HomeAssistantId && key == 0x48 && _homeAssistantRegistered) { AddHomeAssistantScreen?.Invoke(); return; }
+            if (message.WParam == CaptureId && key == 0x43 && _captureRegistered) { AddCaptureScreen?.Invoke(); return; }
             if (message.WParam == VisualizationId && key == 0x47 && _visualizationRegistered)
             {
                 AddVisualizationScreen?.Invoke();
@@ -324,6 +364,7 @@ internal sealed class ApplicationHotkeys(Action toggleConfiguration, Action rest
         if (_disposed)
             return;
         _disposed = true;
+        RegisterSpotifyView(false);
         _focusPoll.Stop();
         _focusPoll.Dispose();
         Unregister();
@@ -333,6 +374,8 @@ internal sealed class ApplicationHotkeys(Action toggleConfiguration, Action rest
 
     private void Unregister()
     {
+        if (_minimizeRegistered) UnregisterHotKey(Handle, MinimizeApplicationsId);
+        _minimizeRegistered = false;
         if (_propertiesRegistered) UnregisterHotKey(Handle, ScreenPropertiesId);
         _propertiesRegistered = false;
         if (_lockRegistered) UnregisterHotKey(Handle, LockScreenId);
@@ -351,6 +394,10 @@ internal sealed class ApplicationHotkeys(Action toggleConfiguration, Action rest
         }
         if (_ledRegistered) UnregisterHotKey(Handle, LedId);
         _ledRegistered = false;
+        if (_homeAssistantRegistered) UnregisterHotKey(Handle, HomeAssistantId);
+        _homeAssistantRegistered = false;
+        if (_captureRegistered) UnregisterHotKey(Handle, CaptureId);
+        _captureRegistered = false;
         if (_visualizationRegistered) UnregisterHotKey(Handle, VisualizationId);
         _visualizationRegistered = false;
         if (_perspectiveRegistered)
