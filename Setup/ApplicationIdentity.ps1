@@ -81,13 +81,6 @@ function Repair-SaftExperienceIdentity([string]$Root,[string]$RuntimeDirectory=(
         $backup=Join-Path $applicationDataRoot ('DeploymentBackups\Identity-'+[Guid]::NewGuid().ToString('N'))
         Move-SaftIdentityDirectory (Join-Path $applicationDataRoot $identity) (Join-Path $applicationDataRoot 'Experience') (Join-Path $backup 'LocalData')
         Move-SaftIdentityDirectory (Join-Path $applicationDataRoot ('Configuration\'+$identity)) (Join-Path $applicationDataRoot 'Configuration\Experience') (Join-Path $backup 'Configuration')
-        foreach ($baseline in @(Get-ChildItem -LiteralPath (Join-Path $applicationDataRoot 'Configuration\Experience') -Filter '*.sync.json' -File -ErrorAction SilentlyContinue)) {
-            $state=Get-Content -LiteralPath $baseline.FullName -Raw | ConvertFrom-Json
-            if ($state.Source) {
-                $state.Source=Join-Path $Root ('Configuration\Experience\'+($baseline.Name -replace '\.sync\.json$',''))
-                [IO.File]::WriteAllText($baseline.FullName,($state | ConvertTo-Json -Depth 12),[Text.UTF8Encoding]::new($false))
-            }
-        }
         foreach ($name in @($identity,$identity+'.previous')) {
             $oldPackage=Join-Path $packages $name
             if (Test-Path -LiteralPath $oldPackage -PathType Container) {

@@ -25,7 +25,7 @@ internal static class Program
         try
         {
             if(args.SequenceEqual(["--background"])) BackgroundCommandChecks.Run();
-            else if(args.SequenceEqual(["--configuration-replica"])) ConfigurationReplicaChecks.Run().GetAwaiter().GetResult();
+            else if(args.SequenceEqual(["--configuration-replica"]) || args.SequenceEqual(["--configuration-backup"])) ConfigurationBackupChecks.Run().GetAwaiter().GetResult();
             else if(args.SequenceEqual(["--deployment-root"])) DeploymentRootChecks.Run();
             else if(args.SequenceEqual(["--standby"])) StandbyChecks.Run().GetAwaiter().GetResult();
             else if(args.SequenceEqual(["--loop-announcements"])) LoopAnnouncementChecks.Run().GetAwaiter().GetResult();

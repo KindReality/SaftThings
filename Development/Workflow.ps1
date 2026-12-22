@@ -44,8 +44,9 @@ try {
     Initialize-SaftConfiguration $preview
     foreach ($app in @('Controller','Experience')) {[void][IO.Directory]::CreateDirectory((Join-Path (Get-SaftDataRoot) ($app+'\Media')))}
     foreach ($app in @('Controller','Experience')) {
-        $path=Join-Path $preview ('Configuration\'+$app+'\appsettings.'+$env:COMPUTERNAME+'.json')
-        $settings=Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        $path=Join-Path (Get-SaftDataRoot) ('Configuration\'+$app+'\appsettings.'+$env:COMPUTERNAME+'.json')
+        $source=if (Test-Path -LiteralPath $path) {$path} else {$path+'.bak'}
+        $settings=Get-Content -LiteralPath $source -Raw | ConvertFrom-Json
         foreach ($entry in @{ConfigurationMode=$true;UdpEventsPort=54342;UdpCommandsPort=54343}.GetEnumerator()) {$settings | Add-Member -MemberType NoteProperty -Name $entry.Key -Value $entry.Value -Force}
         if ($app -eq 'Controller') {
             foreach ($entry in @{DefinitionsPort=54344;ExperienceSupervisionEnabled=$false;Arduinos=@();ArduinoDiscovery=@{Enabled=$false};PeerDiscovery=@{Enabled=$false}}.GetEnumerator()) {$settings | Add-Member -MemberType NoteProperty -Name $entry.Key -Value $entry.Value -Force}
@@ -54,7 +55,6 @@ try {
             $settings | Add-Member -MemberType NoteProperty -Name LocalController -Value @{Port=54344;Enabled=$true;MediaSyncEnabled=$true} -Force
         }
         Write-SaftJson $path $settings
-        Copy-Item -LiteralPath $path -Destination (Join-Path (Get-SaftDataRoot) ('Configuration\'+$app+'\'+[IO.Path]::GetFileName($path))) -Force
     }
     $ps=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     foreach ($app in @('Controller','Experience')) {

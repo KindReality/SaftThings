@@ -8,7 +8,7 @@ public partial class App : System.Windows.Application
     private PhotoBooth.Updates.BuildUpdateMonitor? _updates;
     private RendererStallRecovery? _stallRecovery;
     private PhotoBooth.Windows.CompanionProcessMonitor? _controller;
-    private PhotoBooth.Configuration.ConfigurationReplica? _configurationReplica;
+    private PhotoBooth.Configuration.ConfigurationBackup? _configurationBackup;
     protected override void OnStartup(System.Windows.StartupEventArgs e)
     {
         if (e.Args.FirstOrDefault() == RendererDiagnosticCapture.HelperArgument)
@@ -73,7 +73,8 @@ public partial class App : System.Windows.Application
             _controller = new("Controller", () => _host.ControllerSupervisionEnabled,
                 (name, text) => PhotoBooth.Diagnostics.Telemetry.Info(name, new { Message = text }),
                 (name, error) => PhotoBooth.Diagnostics.Telemetry.Error(name, error));
-            _configurationReplica = new(configurationPath, MachineConfiguration.Resolve(), json => ExperienceOptions.Parse(json));
+            if (!PhotoBooth.Configuration.ApplicationPaths.IsPreview)
+                _configurationBackup = new(configurationPath, MachineConfiguration.Resolve(), json => ExperienceOptions.Parse(json));
             var sharedRelease = PhotoBooth.Configuration.MachineConfigurationFiles.ApplicationDirectory("Experience");
             var machineRelease = sharedRelease + "." + Environment.MachineName;
             var updateSource = System.IO.File.Exists(System.IO.Path.Combine(machineRelease, "build-manifest.sha256"))
@@ -97,7 +98,7 @@ public partial class App : System.Windows.Application
         try
         {
             if (_controller is not null) await _controller.DisposeAsync();
-            if (_configurationReplica is not null) await _configurationReplica.DisposeAsync();
+            if (_configurationBackup is not null) await _configurationBackup.DisposeAsync();
             if (_updates is not null) await _updates.StopAsync(cancelPendingRestart);
             if (_host is not null)
                 await _host.DisposeAsync();

@@ -22,7 +22,9 @@ try {
     $env:COMPUTERNAME='BETA'
     Initialize-SaftConfiguration $destination
     foreach ($app in @('Controller','Experience')) {
-        if (!(Test-Path -LiteralPath (Join-Path $destination ('Configuration\'+$app+'\appsettings.BETA.json')) -PathType Leaf)) {throw 'Fresh BETA configuration was not initialized.'}
+        $relative='Configuration\'+$app+'\appsettings.BETA.json'
+        $local=Join-Path (Get-SaftDataRoot) $relative
+        if (!(Test-Path -LiteralPath $local -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $destination $relative))) {throw 'Fresh BETA configuration was not initialized locally or setup required share writes.'}
     }
     $retained=@('Configuration\Controller\appsettings.KEEP.json','Configuration\Experience\appsettings.BETA.json','Experience\Media\keep.mp4')
     foreach ($relative in $retained) {

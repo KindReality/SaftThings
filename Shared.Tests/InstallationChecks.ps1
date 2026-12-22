@@ -9,7 +9,9 @@ if (!('SaftSetup.ShareConnection' -as [type])) {Add-Type $nativeConnection}
 $fixture=Join-Path $env:TEMP ('SaftOnboarding-'+[Guid]::NewGuid().ToString('N'))
 $previousLocal=$env:LOCALAPPDATA
 $previousComputer=$env:COMPUTERNAME
+$previousProfile=$env:SaftThingsProfile
 try {
+    $env:SaftThingsProfile=$null
     # Exercise the real credential selection/save flow without opening a prompt or
     # changing the test user's Windows Credential Manager.
     $originalCredentialWriter=(Get-Item Function:\Set-SaftStoredCredential).ScriptBlock
@@ -111,6 +113,7 @@ try {
     }
     $plan=Get-SaftInstallationPlan -InvocationDirectory '\\SHOWHUB\SaftThings'
     if ($plan.Root -ine '\\SHOWHUB\SaftThings' -or $plan.Installer -ine '\\SHOWHUB\SaftThings\install.cmd') {throw 'Setup did not use the invocation share as its primary.'}
+    if ($plan.Configuration -ine (Join-Path (Get-SaftDataRoot) 'Configuration') -or $plan.BackupConfiguration -ine '\\SHOWHUB\SaftThings\Configuration') {throw 'Setup did not distinguish local configuration from shared backup storage.'}
     $another=Get-SaftInstallationPlan -InvocationDirectory '\\OTHERPRIMARY\SaftThings'
     if ($another.Root -ine '\\OTHERPRIMARY\SaftThings') {throw 'Primary selection is tied to one hostname.'}
     if ($plan.PSObject.Properties.Name -contains 'Mode' -or $plan.PSObject.Properties.Name -contains 'KioskStartup') {throw 'Removed account modes remain in the setup plan.'}
@@ -193,17 +196,82 @@ try {
         [IO.File]::WriteAllText((Join-Path $root ($app+'\appsettings.ONBOARDTEST.json')),'{"Retain":123}')
         [IO.File]::WriteAllText((Join-Path $root ($app+'\appsettings.ONBOARDTEST.json.bak')),'{"Retain":122}')
     }
+    Initialize-SaftConfiguration $root -MigrateOnly
     Initialize-SaftConfiguration $root
     foreach ($app in @('Controller','Experience')) {
         $remote=Join-Path $root ('Configuration\'+$app+'\appsettings.ONBOARDTEST.json')
         $local=Join-Path $env:LOCALAPPDATA ('SaftThings\Configuration\'+$app+'\appsettings.ONBOARDTEST.json')
         if ([IO.File]::ReadAllText($remote) -cne '{"Retain":123}' -or [IO.File]::ReadAllText($local) -cne '{"Retain":123}' -or
-            [IO.File]::ReadAllText($remote+'.bak') -cne '{"Retain":122}' -or !(Test-Path -LiteralPath ($local+'.sync.json')) -or
-            (Test-Path -LiteralPath (Join-Path $root ($app+'\appsettings.ONBOARDTEST.json')))) {throw 'Migration lost working configuration, backup or cache state.'}
+            [IO.File]::ReadAllText($remote+'.bak') -cne '{"Retain":122}' -or (Test-Path -LiteralPath ($local+'.sync.json')) -or
+            (Test-Path -LiteralPath (Join-Path $root ($app+'\appsettings.ONBOARDTEST.json')))) {throw 'Primary migration lost a backup or created an obsolete sync baseline.'}
         [IO.File]::WriteAllText($local,'{"LocalEdit":true}')
+        [IO.File]::WriteAllText($local+'.bak','{"LocalBackup":true}')
+        [IO.File]::WriteAllText($local+'.sync.json','{"PreservedLegacy":true}')
+        [IO.File]::WriteAllText($remote,'{"DifferentSharedEdit":true}')
     }
     Initialize-SaftConfiguration $root
-    if ([IO.File]::ReadAllText((Join-Path $env:LOCALAPPDATA 'SaftThings\Configuration\Controller\appsettings.ONBOARDTEST.json')) -cne '{"LocalEdit":true}') {throw 'Setup reset an existing local cache.'}
+    foreach ($app in @('Controller','Experience')) {
+        $remote=Join-Path $root ('Configuration\'+$app+'\appsettings.ONBOARDTEST.json')
+        $local=Join-Path $env:LOCALAPPDATA ('SaftThings\Configuration\'+$app+'\appsettings.ONBOARDTEST.json')
+        if ([IO.File]::ReadAllText($local) -cne '{"LocalEdit":true}' -or [IO.File]::ReadAllText($local+'.bak') -cne '{"LocalBackup":true}' -or
+            [IO.File]::ReadAllText($remote) -cne '{"DifferentSharedEdit":true}' -or [IO.File]::ReadAllText($local+'.sync.json') -cne '{"PreservedLegacy":true}') {throw 'Setup changed existing local configuration, backups or the share.'}
+    }
+    $env:COMPUTERNAME='RESTORE'
+    foreach ($app in @('Controller','Experience')) {
+        $remote=Join-Path $root ('Configuration\'+$app+'\appsettings.RESTORE.json')
+        [IO.File]::WriteAllText($remote,'invalid configuration')
+        [IO.File]::WriteAllText($remote+'.bak','{"Restored":true}')
+    }
+    Initialize-SaftConfiguration $root
+    foreach ($app in @('Controller','Experience')) {
+        $remote=Join-Path $root ('Configuration\'+$app+'\appsettings.RESTORE.json')
+        $local=Join-Path (Get-SaftDataRoot) ('Configuration\'+$app+'\appsettings.RESTORE.json')
+        if ([IO.File]::ReadAllText($local) -cne '{"Restored":true}' -or [IO.File]::ReadAllText($remote) -cne 'invalid configuration') {throw 'Fresh installation did not recover from a valid shared previous backup without writing the share.'}
+        [IO.File]::Move($local,$local+'.bak')
+        [IO.File]::WriteAllText($remote,'{"Shared":true}')
+    }
+    Initialize-SaftConfiguration $root
+    foreach ($app in @('Controller','Experience')) {
+        $local=Join-Path (Get-SaftDataRoot) ('Configuration\'+$app+'\appsettings.RESTORE.json')
+        if ((Test-Path -LiteralPath $local) -or [IO.File]::ReadAllText($local+'.bak') -cne '{"Restored":true}') {throw 'The local recovery copy did not take precedence over a shared backup.'}
+    }
+    $env:COMPUTERNAME='LEGACY'
+    foreach ($app in @('Controller','Experience')) {
+        [IO.File]::WriteAllText((Join-Path $root ($app+'\appsettings.LEGACY.json')),'{"Legacy":true}')
+    }
+    Initialize-SaftConfiguration $root
+    foreach ($app in @('Controller','Experience')) {
+        $remote=Join-Path $root ('Configuration\'+$app+'\appsettings.LEGACY.json')
+        $local=Join-Path (Get-SaftDataRoot) ('Configuration\'+$app+'\appsettings.LEGACY.json')
+        if ([IO.File]::ReadAllText($local) -cne '{"Legacy":true}' -or (Test-Path -LiteralPath $remote) -or
+            [IO.File]::ReadAllText((Join-Path $root ($app+'\appsettings.LEGACY.json'))) -cne '{"Legacy":true}') {throw 'Client initialization unexpectedly migrated a legacy package file to the share.'}
+        [IO.File]::WriteAllText($remote,'{"OtherBackup":true}')
+    }
+    Initialize-SaftConfiguration $root -MigrateOnly
+    foreach ($app in @('Controller','Experience')) {
+        if ([IO.File]::ReadAllText((Join-Path $root ('Configuration\'+$app+'\appsettings.LEGACY.json'))) -cne '{"OtherBackup":true}' -or
+            [IO.File]::ReadAllText((Join-Path $root ($app+'\appsettings.LEGACY.json'))) -cne '{"Legacy":true}') {throw 'Primary migration lost a conflicting legacy or shared copy.'}
+    }
+    $env:COMPUTERNAME='FRESH'
+    Initialize-SaftConfiguration $root
+    foreach ($app in @('Controller','Experience')) {
+        $local=Join-Path (Get-SaftDataRoot) ('Configuration\'+$app+'\appsettings.FRESH.json')
+        if ([IO.File]::ReadAllText($local) -cne '{"Default":true}' -or (Test-Path -LiteralPath (Join-Path $root ('Configuration\'+$app+'\appsettings.FRESH.json')))) {throw 'A fresh installation requires writing the deployment share.'}
+    }
+    $env:COMPUTERNAME='ONBOARDTEST'
+    $env:SaftThingsProfile='Preview'
+    Initialize-SaftConfiguration $root
+    foreach ($app in @('Controller','Experience')) {
+        $previewLocal=Join-Path (Get-SaftDataRoot) ('Configuration\'+$app+'\appsettings.ONBOARDTEST.json')
+        if ([IO.File]::ReadAllText($previewLocal) -cne '{"DifferentSharedEdit":true}') {throw 'Preview configuration was not initialized in its isolated data folder.'}
+        [IO.File]::WriteAllText($previewLocal,'{"PreviewOnly":true}')
+    }
+    $env:SaftThingsProfile=$null
+    foreach ($app in @('Controller','Experience')) {
+        $local=Join-Path (Get-SaftDataRoot) ('Configuration\'+$app+'\appsettings.ONBOARDTEST.json')
+        if ([IO.File]::ReadAllText($local) -cne '{"LocalEdit":true}') {throw 'Preview settings altered the installed local configuration.'}
+    }
+    Write-Output 'PASS: local settings are authoritative, clients initialize without share writes, shared recovery and legacy migration preserve copies, preview data stays isolated.'
     $launcher=Join-Path $fixture 'launcher';$programs=Join-Path $fixture 'programs';$startup=Join-Path $fixture 'startup';$desktop=Join-Path $fixture 'desktop'
     foreach ($folder in @($launcher,$programs,$startup,$desktop)) {[void][IO.Directory]::CreateDirectory($folder)}
     [IO.File]::WriteAllText((Join-Path $startup 'Saft Things.lnk'),'previous startup entry')
@@ -272,7 +340,7 @@ try {
     'PASS actual NTFS package read-only access, denial of new package writes, and writable/atomically replaceable Configuration (isolated current-user fixture).'
     'PASS canonical UNC source, removal of account modes, configuration/backup migration, cache retention, local shortcuts, audio icon and manual startup and preservation/removal of old sign-in entries.'
 } finally {
-    $env:LOCALAPPDATA=$previousLocal;$env:COMPUTERNAME=$previousComputer
+    $env:LOCALAPPDATA=$previousLocal;$env:COMPUTERNAME=$previousComputer;$env:SaftThingsProfile=$previousProfile
     $resolved=[IO.Path]::GetFullPath($fixture)
     if ([IO.Path]::GetDirectoryName($resolved) -ine [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') -or [IO.Path]::GetFileName($resolved) -notmatch '^SaftOnboarding-[a-f0-9]{32}$') {throw 'Unsafe fixture cleanup path.'}
     Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction SilentlyContinue

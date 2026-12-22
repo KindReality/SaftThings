@@ -28,7 +28,7 @@ try {
         [IO.File]::ReadAllText((Join-Path $destinationMedia 'collision.wav')) -cne 'preserve canonical file' -or
         [IO.File]::ReadAllText((Join-Path $applicationDataRoot 'Configuration\Experience\appsettings.TEST.json')) -cne 'preserve configuration bytes') {throw 'Identity migration changed configuration or lost media.'}
     $baseline=Get-Content -LiteralPath (Join-Path $applicationDataRoot 'Configuration\Experience\appsettings.TEST.json.sync.json') -Raw | ConvertFrom-Json
-    if ($baseline.Source -cne '\\PRIMARY\SaftThings\Configuration\Experience\appsettings.TEST.json' -or $baseline.Hash -cne 'retained hash') {throw 'Identity migration lost the configuration sync baseline.'}
+    if ($baseline.Source -cne 'previous source' -or $baseline.Hash -cne 'retained hash') {throw 'Identity migration changed the retained legacy sync baseline.'}
     $retained=@(Get-ChildItem -LiteralPath (Join-Path $applicationDataRoot 'DeploymentBackups') -Filter 'collision.wav' -Recurse -File)
     if ($retained.Count -ne 1 -or [IO.File]::ReadAllText($retained[0].FullName) -cne 'preserve earlier local file' -or (Test-Path -LiteralPath $package)) {throw 'Conflicts or previous verified packages were not archived.'}
     Repair-SaftExperienceIdentity -Root '\\PRIMARY\SaftThings' -RuntimeDirectory $runtime
@@ -50,7 +50,7 @@ try {
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($late));[IO.File]::WriteAllText($late,'rollback only')
     Repair-SaftExperienceIdentity -Root '\\PRIMARY\SaftThings' -RuntimeDirectory $runtime
     if (!(Test-Path -LiteralPath $late) -or (Test-Path -LiteralPath (Join-Path $destinationMedia 'late.wav'))) {throw 'Completed storage migration revisited retained legacy data.'}
-    Write-Output 'PASS: product identity discovery, media/configuration retention, conflict/package archiving, sync baseline and safe reruns.'
+    Write-Output 'PASS: product identity discovery, media/configuration retention, conflict/package archiving, legacy sync record retention and safe reruns.'
 } finally {
     $env:LOCALAPPDATA=$previousLocal
     $resolved=[IO.Path]::GetFullPath($fixture)

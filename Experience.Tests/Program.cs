@@ -26,7 +26,7 @@ internal static class TestSuites
         if (arguments.SequenceEqual(["--youtube-browser"])) { await YouTubeBrowserChecks.Run(); return; }
         if (arguments.SequenceEqual(["--youtube-controls"])) { await YouTubeControlHardwareChecks.Run(); return; }
         if (arguments.SequenceEqual(["--handle-selection"])) { await ScreenHandleSelectionChecks.Run(); return; }
-        if (arguments.SequenceEqual(["--configuration-replica"])) { await ConfigurationReplicaChecks.Run(); return; }
+        if (arguments.SequenceEqual(["--configuration-replica"]) || arguments.SequenceEqual(["--configuration-backup"])) { await ConfigurationBackupChecks.Run(); return; }
         if (arguments.SequenceEqual(["--deployment-root"])) { DeploymentRootChecks.Run(); return; }
         if (arguments.SequenceEqual(["--standby"])) { await StandbyHardwareChecks.Run(); return; }
         if (arguments.SequenceEqual(["--standby-visualization"])) { await StandbyHardwareChecks.Run(visualization: true); return; }

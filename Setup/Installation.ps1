@@ -37,7 +37,7 @@ function Get-SaftInstallationPlan {
     if ([string]::IsNullOrWhiteSpace($selected)) {throw 'Run install.cmd from \\<primary>\SaftThings. To prepare a new primary, run Setup-Primary.cmd locally in its deployment folder.'}
     if ($selected -notmatch '^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+(?:[\\/]|$))') {throw 'The deployment root must be an absolute local or UNC path.'}
     $selected=[IO.Path]::GetFullPath($selected).TrimEnd('\')
-    [pscustomobject]@{Root=$selected;Installer=(Join-Path $selected 'install.cmd');Configuration=(Join-Path $selected 'Configuration');Launcher=(Join-Path $env:LOCALAPPDATA 'SaftThings\Launcher')}
+    [pscustomobject]@{Root=$selected;Installer=(Join-Path $selected 'install.cmd');Configuration=(Join-Path (Get-SaftDataRoot) 'Configuration');BackupConfiguration=(Join-Path $selected 'Configuration');Launcher=(Join-Path $env:LOCALAPPDATA 'SaftThings\Launcher')}
 }
 function Write-SaftJson([string]$Path,$Value) {
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
@@ -55,33 +55,51 @@ function Initialize-SaftConfiguration([string]$Root,[switch]$MigrateOnly) {
     foreach ($app in @('Controller','Experience')) {
         $package=Join-Path $Root $app
         $sharedFolder=Join-Path $Root ('Configuration\'+$app)
-        [void][IO.Directory]::CreateDirectory($sharedFolder)
-        # Migrate every host without changing bytes. Stop on ambiguous copies, retaining both.
-        foreach ($old in @(Get-ChildItem -LiteralPath $package -Filter 'appsettings.*.json*' -File)) {
-            if ($old.Name -match '^appsettings\.(defaults|environment)\.json' -or $old.Name -notmatch '^appsettings\.[^.]+\.json(?:\.bak)?$') {continue}
-            $target=Join-Path $sharedFolder $old.Name
-            if (Test-Path -LiteralPath $target) {
-                if ((Get-SaftHash $target) -ne (Get-SaftHash $old.FullName)) {throw ('Conflicting configuration copies; preserve and reconcile: '+$old.FullName+' and '+$target)}
-            } else { Copy-Item -LiteralPath $old.FullName -Destination $target }
-            # Source ownership is required only for migration; kiosk never needs package write access.
-            try { Remove-Item -LiteralPath $old.FullName -Force -ErrorAction Stop } catch { Write-Warning ('Retained legacy configuration: '+$old.FullName) }
+        if ($MigrateOnly) {
+            # Only primary preparation migrates package-adjacent host settings.
+            # Preserve an existing shared backup and any different legacy copy.
+            [void][IO.Directory]::CreateDirectory($sharedFolder)
+            foreach ($old in @(Get-ChildItem -LiteralPath $package -Filter 'appsettings.*.json*' -File)) {
+                if ($old.Name -match '^appsettings\.(defaults|environment)\.json' -or $old.Name -notmatch '^appsettings\.[^.]+\.json(?:\.bak)?$') {continue}
+                $target=Join-Path $sharedFolder $old.Name
+                if (Test-Path -LiteralPath $target) {
+                    if ((Get-SaftHash $target) -ne (Get-SaftHash $old.FullName)) {
+                        Write-Warning ('Retained different configuration copies: '+$old.FullName+' and '+$target)
+                        continue
+                    }
+                } else { Copy-Item -LiteralPath $old.FullName -Destination $target }
+                try { Remove-Item -LiteralPath $old.FullName -Force -ErrorAction Stop } catch { Write-Warning ('Retained legacy configuration: '+$old.FullName) }
+            }
+            continue
         }
-        if ($MigrateOnly) {continue}
         $name='appsettings.'+$env:COMPUTERNAME+'.json'
         $shared=Join-Path $sharedFolder $name
-        $cache=Join-Path (Get-SaftDataRoot) ('Configuration\'+$app+'\'+$name)
-        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($cache))
-        if (!(Test-Path -LiteralPath $shared)) {
-            if (Test-Path -LiteralPath ($shared+'.bak')) { Copy-Item -LiteralPath ($shared+'.bak') -Destination $shared }
-            elseif (Test-Path -LiteralPath $cache) { Copy-Item -LiteralPath $cache -Destination $shared }
-            else { Copy-Item -LiteralPath (Join-Path $package 'appsettings.defaults.json') -Destination $shared }
+        $local=Join-Path (Get-SaftDataRoot) ('Configuration\'+$app+'\'+$name)
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($local))
+        # The installed configuration and its local recovery copy are authoritative.
+        if ((Test-Path -LiteralPath $local) -or (Test-Path -LiteralPath ($local+'.bak'))) {continue}
+
+        # A fresh installation may restore its own host's backup without share write access.
+        $legacy=Join-Path $package $name
+        $json=$null
+        foreach ($source in @($shared,($shared+'.bak'),$legacy,($legacy+'.bak'),(Join-Path $package 'appsettings.defaults.json'))) {
+            try {
+                if (!(Test-Path -LiteralPath $source -PathType Leaf)) {continue}
+                $candidate=[IO.File]::ReadAllText($source)
+                if (!$candidate.TrimStart().StartsWith('{')) {throw 'Expected a JSON configuration object.'}
+                $null=$candidate | ConvertFrom-Json -ErrorAction Stop
+                $json=$candidate
+                break
+            } catch { Write-Warning ('Could not restore configuration from '+$source+': '+$_.Exception.Message) }
         }
-        if (!(Test-Path -LiteralPath $cache) -and !(Test-Path -LiteralPath ($cache+'.bak'))) {
-            $json=[IO.File]::ReadAllText($shared)
-            $null=$json | ConvertFrom-Json
-            [IO.File]::WriteAllText($cache,$json,(New-Object Text.UTF8Encoding($false)))
-            Write-SaftJson ($cache+'.sync.json') @{Source=$shared;Hash=(Get-SaftHash $cache)}
-        }
+        if ($null -eq $json) {throw ('No valid configuration source was found for '+$local)}
+        $temporary=$local+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
+        try {
+            [IO.File]::WriteAllText($temporary,$json,(New-Object Text.UTF8Encoding($false)))
+            if (!(Test-Path -LiteralPath $local) -and !(Test-Path -LiteralPath ($local+'.bak'))) {
+                [IO.File]::Move($temporary,$local)
+            }
+        } finally { if ([IO.File]::Exists($temporary)) {[IO.File]::Delete($temporary)} }
     }
 }
 function New-SaftLauncherLinks {

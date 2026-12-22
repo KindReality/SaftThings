@@ -13,7 +13,7 @@
     <EmbeddedResource Include="Fixtures\CalibrationReferencePS.cso" />
     <Compile Include="..\Shared.Tests\BuildUpdateChecks.cs" Link="BuildUpdateChecks.cs" />
     <Compile Include="..\Shared.Tests\DeploymentRootChecks.cs" Link="DeploymentRootChecks.cs" />
-    <Compile Include="..\Shared.Tests\ConfigurationReplicaChecks.cs" Link="ConfigurationReplicaChecks.cs" />
+    <Compile Include="..\Shared.Tests\ConfigurationBackupChecks.cs" Link="ConfigurationBackupChecks.cs" />
     <ProjectReference Include="../Experience/Experience.csproj" AdditionalProperties="CreatePreviewPackage=false" />
   </ItemGroup>
 </Project>
