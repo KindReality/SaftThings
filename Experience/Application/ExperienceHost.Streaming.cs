@@ -180,8 +180,8 @@ internal sealed partial class ExperienceHost
                 var antennaCommand = action is "antenna_stop" or "antenna_volume_down" or "antenna_mute" or "antenna_volume_up";
                 var providerId = message.Body.TryGetProperty("providerId", out var requestedProvider) ? requestedProvider.GetString() : null;
                 if ((antennaCommand || providerId == CaptureStreamingBrowser.ProviderId) &&
-                    !string.Equals(_options.EffectiveDeviceName, "ALPHA", StringComparison.OrdinalIgnoreCase))
-                    throw new ArgumentException("Antenna capture is configured on Alpha only.");
+                    !string.Equals(_options.EffectiveDeviceName, "BETA", StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException("Antenna capture is configured on Beta only.");
                 if (antennaCommand && providerId != CaptureStreamingBrowser.ProviderId)
                     throw new ArgumentException("This command requires Antenna.");
                 var library = action is "spotify_library" or "spotify_search" or "spotify_tracks" or "spotify_recent";

@@ -63,7 +63,7 @@ internal static class CaptureChecks
                 state = await streaming.AntennaCommandAsync("antenna_mute", CancellationToken.None);
                 Check(state.Antenna?.Muted == true && radioPlayers[0].Options?.Mute == true, "Antenna mute uses the existing capture audio control.");
                 await streaming.AntennaCommandAsync("antenna_stop", CancellationToken.None);
-                Check(radioPlayers[0].Disposed && streaming.State.ActiveProviderId is null, "Returning to normal Alpha releases the capture player.");
+                Check(radioPlayers[0].Disposed && streaming.State.ActiveProviderId is null, "Returning to normal Beta releases the capture player.");
                 state = await streaming.SelectAsync(antennaProvider, antennaSurface, () => false, CancellationToken.None);
                 Check(radioPlayers.Count == 2 && state.Antenna?.Volume == 95 && state.Antenna?.Muted == true,
                     "Reopening capture retains its volume and mute preferences.");
