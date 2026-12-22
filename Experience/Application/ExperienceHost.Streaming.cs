@@ -194,7 +194,15 @@ internal sealed partial class ExperienceHost
                     if (message.IsExpired(DateTimeOffset.UtcNow)) throw new InvalidOperationException("Streaming request expired.");
                 }
                 var catalog=StreamingCatalog.Load();
-                display=catalog.Display(_options,System.Windows.Forms.Screen.AllScreens.Select(s=>s.DeviceName).ToArray());
+                try
+                {
+                    display = catalog.Display(_options, System.Windows.Forms.Screen.AllScreens.Select(s => s.DeviceName).ToArray());
+                }
+                catch (InvalidOperationException) when (providerId == CaptureStreamingBrowser.ProviderId &&
+                    action is "status" or "antenna_stop")
+                {
+                    // Readback and release remain useful when the configured monitor is disconnected.
+                }
                 _streaming ??= new(provider => provider.Id == CaptureStreamingBrowser.ProviderId
                     ? new CaptureStreamingBrowser(_options.Capture) : new StreamingBrowser());
                 if(!_streamingTickAttached){_audioPoll.Tick+=StreamingTick;_streamingTickAttached=true;}
@@ -204,6 +212,7 @@ internal sealed partial class ExperienceHost
                     _spotifyVisual = "gforce";
                 }
                 if(action=="select"){
+                    if (display is null) throw new InvalidOperationException("Streaming display is unavailable.");
                     if(_standby)throw new InvalidOperationException("Experience is in standby.");
                     var selected = providerId == CaptureStreamingBrowser.ProviderId
                         ? new StreamingProvider(CaptureStreamingBrowser.ProviderId, "Antenna", "")
@@ -233,7 +242,7 @@ internal sealed partial class ExperienceHost
                     var wasActive=_streaming.State.ActiveProviderId is not null;
                     ReleaseSpotifyPresentation();
                     await _streaming.StopAsync(token);
-                    if(wasActive)await _displays.SuppressBackgroundSourceAsync(display,false,token);
+                    if(wasActive && display is not null)await _displays.SuppressBackgroundSourceAsync(display,false,token);
                     state=_streaming.State;
                 }
                 else if (antennaCommand)
@@ -241,7 +250,7 @@ internal sealed partial class ExperienceHost
                     var wasAntenna = _streaming.State.ActiveProviderId == CaptureStreamingBrowser.ProviderId;
                     if (action != "antenna_stop" && _standby) throw new InvalidOperationException("Experience is in standby.");
                     await _streaming.AntennaCommandAsync(action, token);
-                    if (action == "antenna_stop" && wasAntenna)
+                    if (action == "antenna_stop" && wasAntenna && display is not null)
                         await _displays.SuppressBackgroundSourceAsync(display, false, token);
                     state = StreamingSelection();
                 }
