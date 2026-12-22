@@ -6,17 +6,22 @@ using PhotoBooth.Networking;
 
 namespace Experience;
 
-internal sealed record MatrixState(int[] Routes, bool[] OutputsEnabled);
+[System.Text.Json.Serialization.JsonDerivedType(typeof(MatrixState))]
+[System.Text.Json.Serialization.JsonDerivedType(typeof(DenonState))]
+internal abstract record ExternalDeviceState;
+internal sealed record MatrixState(int[] Routes, bool[] OutputsEnabled) : ExternalDeviceState;
 internal interface IExternalDeviceDriver : IDisposable
 {
-    MatrixState Start(CancellationToken token);
-    MatrixState Execute(ExternalDeviceCommand command, Func<MatrixRoute, bool> isCurrent, CancellationToken token);
+    ExternalDeviceState Start(CancellationToken token);
+    ExternalDeviceState Execute(ExternalDeviceCommand command, Func<MatrixRoute, bool> isCurrent, CancellationToken token);
 }
 
 // The only transport supported here is the verified MT-VIKI serial protocol.
 internal sealed class MtVikiMatrix(string port, Func<string, CancellationToken, string>? exchange = null) : IExternalDeviceDriver
 {
     private SerialPort? _serial;
+    ExternalDeviceState IExternalDeviceDriver.Start(CancellationToken token) => Start(token);
+    ExternalDeviceState IExternalDeviceDriver.Execute(ExternalDeviceCommand command, Func<MatrixRoute, bool> isCurrent, CancellationToken token) => Execute(command, isCurrent, token);
     public MatrixState Start(CancellationToken token)
     {
         if (exchange is null)

@@ -53,8 +53,35 @@ internal static class MatrixChecks
             try { mismatch.Execute(new("matrix", "route", [new(1, 4)]), _ => true, CancellationToken.None); throw new Exception("Mismatched readback was accepted."); }
             catch (IOException) { Check(true, "A routing mismatch fails instead of reporting success."); }
         }
+        DenonChecks();
         await WorkerChecks(options);
         await NetworkChecks(options);
+    }
+
+    private static void DenonChecks()
+    {
+        var writes = new List<string>();
+        var power = true;
+        var muted = false;
+        var volume = "MV795";
+        string Exchange(string command, CancellationToken token)
+        {
+            writes.Add(command);
+            if (command is "PWON" or "PWSTANDBY") power = command == "PWON";
+            else if (command is "MUON" or "MUOFF") muted = command == "MUON";
+            else if (command.StartsWith("MV") && command != "MV?") volume = command;
+            return command switch { "PW?" => power ? "PWON" : "PWSTANDBY", "MV?" => volume, "MU?" => muted ? "MUON" : "MUOFF", _ => command };
+        }
+        using var denon = new DenonReceiver("COM5", Exchange);
+        var initial = (DenonState)denon.Start(CancellationToken.None);
+        Check(initial == new DenonState(true, -.5m, false) && writes.SequenceEqual(["PW?", "MV?", "MU?"]), "AVR-3805 starts with read-only queries and parses the confirmed half-dB volume.");
+        DenonState Execute(string action, decimal? db = null) => (DenonState)denon.Execute(new("denon", action, [], db), _ => true, CancellationToken.None);
+        Check(Execute("volume_down").VolumeDb == -1 && volume == "MV79" && Execute("volume_up").VolumeDb == -.5m, "Receiver volume steps use verified half-dB readback.");
+        Check(Execute("volume_set", -20.5m).VolumeDb == -20.5m && volume == "MV595", "Receiver absolute volume uses the model's correct serial encoding.");
+        Check(Execute("mute_toggle").Muted == true && Execute("mute_off").Muted == false, "Receiver mute responds to state-based commands.");
+        Check(!Execute("power_off").Power && Execute("power_on").Power, "Receiver standby and power on use explicit commands with readback.");
+        Check(DenonReceiver.TryParseVolume("MV99", out var minimum) && minimum is null && DenonReceiver.VolumeCommand(null) == "MV99", "Receiver minimum volume is distinct from +19 dB.");
+        Reject(() => ExternalDeviceCommand.Parse(JsonSerializer.SerializeToElement(new { experience = "device", peripheral = "denon", command = "volume_set", volumeDb = 30 })));
     }
 
     private static async Task NetworkChecks(ExternalDeviceOptions options)
@@ -109,7 +136,7 @@ internal static class MatrixChecks
         manager.Submit(Request("route", "old", [new(1, 4), new(2, 3)]));
         manager.Submit(Request("route", "new", [new(1, 2)]));
         fake.Release.Set(); await Until(() => results.Count == 3);
-        Check(fake.Writes.SequenceEqual([new MatrixRoute(2, 3), new MatrixRoute(1, 2)]) && manager.Snapshot().Single().State!.Routes.SequenceEqual([2, 3, 1, 1]),
+        Check(fake.Writes.SequenceEqual([new MatrixRoute(2, 3), new MatrixRoute(1, 2)]) && ((MatrixState)manager.Snapshot().Single().State!).Routes.SequenceEqual([2, 3, 1, 1]),
             "Latest routing wins per output while nonconflicting outputs are preserved.");
         Check(results.Single(r => r.Request.RequestId == "old").Outcome == "Superseded" && results.Single(r => r.Request.RequestId == "new").Outcome == "Completed",
             "Superseded and completed commands emit distinct correlated results.");
@@ -153,6 +180,14 @@ internal static class MatrixChecks
         Console.WriteLine(JsonSerializer.Serialize(after));
     }
 
+    internal static void DenonLive()
+    {
+        using var receiver = new DenonReceiver("COM5");
+        var state = (DenonState)receiver.Start(CancellationToken.None);
+        Console.WriteLine(JsonSerializer.Serialize(state));
+        Check(true, "COM5 AVR-3805 verified using read-only power, volume and mute queries.");
+    }
+
     private static BroadcastEnvelope Request(string command, string id, MatrixRoute[]? routes = null)
     {
         object body = command == "status" ? new { experience = "device", peripheral = "matrix", command } :
@@ -168,8 +203,8 @@ internal static class MatrixChecks
         internal volatile bool Blocked, Disposed;
         internal volatile bool FailAfterBlock;
         internal bool BlockOnce = true;
-        public MatrixState Start(CancellationToken token) => State;
-        public MatrixState Execute(ExternalDeviceCommand command, Func<MatrixRoute, bool> isCurrent, CancellationToken token)
+        public ExternalDeviceState Start(CancellationToken token) => State;
+        public ExternalDeviceState Execute(ExternalDeviceCommand command, Func<MatrixRoute, bool> isCurrent, CancellationToken token)
         {
             if (BlockOnce && command.Command == "status")
             { BlockOnce = false; Blocked = true; Release.Wait(token); Blocked = false; if (FailAfterBlock) throw new IOException("Disconnected"); }
@@ -180,8 +215,8 @@ internal static class MatrixChecks
     }
     private sealed class FailingDriver : IExternalDeviceDriver
     {
-        public MatrixState Start(CancellationToken token) => throw new IOException("Disconnected");
-        public MatrixState Execute(ExternalDeviceCommand command, Func<MatrixRoute, bool> isCurrent, CancellationToken token) => throw new IOException("Disconnected");
+        public ExternalDeviceState Start(CancellationToken token) => throw new IOException("Disconnected");
+        public ExternalDeviceState Execute(ExternalDeviceCommand command, Func<MatrixRoute, bool> isCurrent, CancellationToken token) => throw new IOException("Disconnected");
         public void Dispose() { }
     }
     private static async Task Until(Func<bool> test, int timeout = 3000)

@@ -48,8 +48,10 @@ public sealed record ExperienceInventory
         var peripherals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var device in ExternalDevices)
         {
-            if (device is null || !Text(device.Name, 128) || !peripherals.Add(device.Name) || device.Type != "mtVikiHdmiMatrix" ||
-                device.Inputs != 4 || device.Outputs != 4 || device.Commands is null || !device.Commands.SequenceEqual(new[] { "route", "status" }))
+            if (device is null || !Text(device.Name, 128) || !peripherals.Add(device.Name) ||
+                device.Type is not (ExternalDeviceOptions.Matrix or ExternalDeviceOptions.Denon) ||
+                device.Inputs != (device.Type == ExternalDeviceOptions.Matrix ? 4 : 0) || device.Outputs != device.Inputs ||
+                device.Commands is null || !device.Commands.SequenceEqual(ExternalDeviceCapability.CommandsFor(device.Type)))
                 throw new ArgumentException("Invalid external device capability.");
             BroadcastOptions.ValidateName(device.Name, "peripheral", false);
         }

@@ -4,20 +4,22 @@ using PhotoBooth.Networking;
 
 namespace Experience;
 
-internal sealed record ExternalDeviceResult(BroadcastEnvelope Request, string Peripheral, string Command, string Outcome, MatrixState? State, string? Reason)
+internal sealed record ExternalDeviceResult(BroadcastEnvelope Request, string Peripheral, string Command, string Outcome, ExternalDeviceState? State, string? Reason)
 {
     internal string EventName => "device.command" + Outcome;
     internal object Details() => new
     {
         input = Peripheral, @event = EventName, peripheral = Peripheral, command = Command,
         commandRequestId = Request.RequestId,
-        routes = State?.Routes.Select((input, i) => new { output = i + 1, input }).ToArray(),
-        outputsEnabled = State?.OutputsEnabled, stateVerified = Outcome == "Completed", reason = Reason
+        routes = (State as MatrixState)?.Routes.Select((input, i) => new { output = i + 1, input }).ToArray(),
+        outputsEnabled = (State as MatrixState)?.OutputsEnabled,
+        receiver = State is DenonState receiver ? new { power = receiver.Power, volumeDb = receiver.VolumeDb, muted = receiver.Muted } : null,
+        stateVerified = Outcome == "Completed", reason = Reason
     };
     internal byte[] CreateEvent(BroadcastOptions options) => BroadcastEnvelope.Create(options, "event", "*", Details(),
         chain: BroadcastChain.From(Request).Enter(options.EffectiveDeviceName + "/event:" + EventName), context: Request.Context);
 }
-internal sealed record ExternalDeviceHealth(string Name, string Port, bool Available, MatrixState? State, string? Failure, DateTimeOffset? ObservedUtc = null);
+internal sealed record ExternalDeviceHealth(string Name, string Port, bool Available, ExternalDeviceState? State, string? Failure, DateTimeOffset? ObservedUtc = null);
 
 internal sealed class ExternalDeviceManager(Action<ExternalDeviceResult> report,
     Func<ExternalDeviceOptions, IExternalDeviceDriver>? create = null) : IAsyncDisposable
@@ -40,14 +42,22 @@ internal sealed class ExternalDeviceManager(Action<ExternalDeviceResult> report,
                 if (!_workers.ContainsKey(option.Name))
                 {
                     var previous = _retired.Where(w => w.Options.Port.Equals(option.Port, StringComparison.OrdinalIgnoreCase)).Select(w => w.Completion).ToArray();
-                    _workers.Add(option.Name, new(option, create ?? (o => new MtVikiMatrix(o.Port)), report, Task.WhenAll(previous)));
+                    _workers.Add(option.Name, new(option, create ?? (o => o.Type == ExternalDeviceOptions.Denon ? new DenonReceiver(o.Port) : new MtVikiMatrix(o.Port)), report, Task.WhenAll(previous)));
                 }
             _retired.RemoveAll(w => w.Completion.IsCompleted);
         }
     }
 
     internal ExternalDeviceHealth[] Snapshot() { lock (_gate) return _workers.Values.Select(w => w.Health).ToArray(); }
-    internal ExternalDeviceCapability[] Capabilities() => Snapshot().Select(s => new ExternalDeviceCapability { Name = s.Name, Available = s.Available }).ToArray();
+    internal ExternalDeviceCapability[] Capabilities()
+    {
+        lock (_gate) return _workers.Values.Select(worker => new ExternalDeviceCapability {
+            Name = worker.Options.Name, Type = worker.Options.Type, Available = worker.Health.Available,
+            Inputs = worker.Options.Type == ExternalDeviceOptions.Matrix ? 4 : 0,
+            Outputs = worker.Options.Type == ExternalDeviceOptions.Matrix ? 4 : 0,
+            Commands = ExternalDeviceCapability.CommandsFor(worker.Options.Type)
+        }).ToArray();
+    }
     internal void Submit(BroadcastEnvelope request)
     {
         ExternalDeviceCommand command;
@@ -59,6 +69,8 @@ internal sealed class ExternalDeviceManager(Action<ExternalDeviceResult> report,
         lock (_gate) _workers.TryGetValue(command.Peripheral, out worker);
         if (worker is null)
         { report(new(request, command.Peripheral, command.Command, "Failed", null, "External device is not configured or is disabled.")); return; }
+        if (!ExternalDeviceCapability.CommandsFor(worker.Options.Type).Contains(command.Command))
+        { report(new(request, command.Peripheral, command.Command, "Failed", worker.Health.State, "Command is not supported by this external device.")); return; }
         worker.Submit(request, command);
     }
 
@@ -99,8 +111,8 @@ internal sealed class ExternalDeviceManager(Action<ExternalDeviceResult> report,
             string? failure = null;
             lock (_gate)
             {
-                if (_stopped || !Health.Available) failure = "Matrix is unavailable; command was not retained for reconnect.";
-                else if (_queue.Count >= 32) failure = "Matrix command queue is full.";
+                if (_stopped || !Health.Available) failure = "Device is unavailable; command was not retained for reconnect.";
+                else if (_queue.Count >= 32) failure = "Device command queue is full.";
                 else
                 {
                     var sequence = ++_sequence;
@@ -122,7 +134,7 @@ internal sealed class ExternalDeviceManager(Action<ExternalDeviceResult> report,
             try { _report(result); }
             catch (Exception ex) { Telemetry.Error("ExternalDeviceEventFailed", ex); }
         }
-        private void SetState(bool available, MatrixState? state, string? failure)
+        private void SetState(bool available, ExternalDeviceState? state, string? failure)
         {
             var previous = Health;
             Volatile.Write(ref _health, new(Options.Name, Options.Port, available, state, failure, available ? DateTimeOffset.UtcNow : previous.ObservedUtc));
@@ -161,7 +173,7 @@ internal sealed class ExternalDeviceManager(Action<ExternalDeviceResult> report,
                     if (job is not null)
                     {
                         if (driver is null || job.Request.IsExpired(DateTimeOffset.UtcNow))
-                        { Report(new(job.Request, Options.Name, job.Command.Command, "Failed", Health.State, "Matrix unavailable or command expired.")); continue; }
+                        { Report(new(job.Request, Options.Name, job.Command.Command, "Failed", Health.State, "Device unavailable or command expired.")); continue; }
                         if (job.Command.Command == "route" && job.Command.Routes.All(r => !Current(job, r)))
                         { Report(new(job.Request, Options.Name, job.Command.Command, "Superseded", Health.State, "Newer routing command received.")); continue; }
                         try

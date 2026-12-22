@@ -14,6 +14,7 @@ internal static class TestSuites
         if (arguments.SequenceEqual(["--background-manager"])) { await BackgroundChecks.Run(); return; }
         if (arguments.SequenceEqual(["--matrix"])) { await MatrixChecks.Run(); return; }
         if (arguments.SequenceEqual(["--matrix-live"])) { MatrixChecks.Live(); return; }
+        if (arguments.SequenceEqual(["--denon-live"])) { MatrixChecks.DenonLive(); return; }
         if (arguments.SequenceEqual(["--companion-process"])) { await CompanionProcessChecks.Run(); return; }
         if (arguments.SequenceEqual(["--application-navigation"])) { await ConfigurationHotkeyChecks.Run(sharedConfiguration: false); return; }
         if (arguments.Length==2 && arguments[0]=="--clickthrough-target") { ClickThroughChecks.RunTarget(arguments[1]); return; }

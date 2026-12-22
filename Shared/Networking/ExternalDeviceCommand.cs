@@ -5,6 +5,8 @@ namespace PhotoBooth.Networking;
 
 public sealed record ExternalDeviceOptions
 {
+    public const string Matrix = "mtVikiHdmiMatrix";
+    public const string Denon = "denonAvr3805";
     public string Name { get; init; } = "matrix";
     public string Type { get; init; } = "mtVikiHdmiMatrix";
     public string Port { get; init; } = "";
@@ -19,9 +21,9 @@ public sealed record ExternalDeviceOptions
         {
             if (device is null) throw new ArgumentException("ExternalDevices cannot contain null entries.");
             BroadcastOptions.ValidateName(device.Name, "external device name", false);
-            if (device.Name != device.Name.Trim() || !names.Add(device.Name) || device.Type != "mtVikiHdmiMatrix" ||
+            if (device.Name != device.Name.Trim() || !names.Add(device.Name) || device.Type is not (Matrix or Denon) ||
                 !Regex.IsMatch(device.Port ?? "", @"^COM[1-9][0-9]{0,3}$", RegexOptions.IgnoreCase) || !ports.Add(device.Port!))
-                throw new ArgumentException("External devices require unique names and COM ports, and type mtVikiHdmiMatrix.");
+                throw new ArgumentException("External devices require unique names, COM ports and a supported device type.");
         }
     }
 }
@@ -34,10 +36,17 @@ public sealed record ExternalDeviceCapability
     public int Inputs { get; init; } = 4;
     public int Outputs { get; init; } = 4;
     public string[] Commands { get; init; } = ["route", "status"];
+
+    public static string[] CommandsFor(string type) => type switch
+    {
+        ExternalDeviceOptions.Matrix => ["route", "status"],
+        ExternalDeviceOptions.Denon => ["status", "power_on", "power_off", "volume_up", "volume_down", "volume_set", "mute_on", "mute_off", "mute_toggle"],
+        _ => []
+    };
 }
 
 internal sealed record MatrixRoute(int Output, int Input);
-internal sealed record ExternalDeviceCommand(string Peripheral, string Command, MatrixRoute[] Routes)
+internal sealed record ExternalDeviceCommand(string Peripheral, string Command, MatrixRoute[] Routes, decimal? VolumeDb = null)
 {
     internal static bool IsDevice(JsonElement body) => body.ValueKind == JsonValueKind.Object &&
         Text(body, "experience")?.Equals("device", StringComparison.OrdinalIgnoreCase) == true;
@@ -55,16 +64,27 @@ internal sealed record ExternalDeviceCommand(string Peripheral, string Command, 
         var name = Text(body, "peripheral") ?? "";
         BroadcastOptions.ValidateName(name, "peripheral", false);
         var action = Text(body, "command")?.ToLowerInvariant();
-        if (action is not ("route" or "status")) throw new ArgumentException("External device commands support route and status.");
+        if (action is null || !ExternalDeviceCapability.CommandsFor(ExternalDeviceOptions.Matrix).Concat(
+            ExternalDeviceCapability.CommandsFor(ExternalDeviceOptions.Denon)).Contains(action))
+            throw new ArgumentException("Unsupported external device command.");
         foreach (var field in new[] { "roles", "loop", "value", "screen", "displayName", "audioDevice", "audioDevices" })
             if (Field(body, field).ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null))
                 throw new ArgumentException("External device commands use peripheral and routes, not media targets or playback options.");
         var node = Field(body, "routes");
-        if (action == "status")
+        var volume = Field(body, "volumeDb");
+        if (action != "route")
         {
-            if (node.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)) throw new ArgumentException("Status does not accept routes.");
+            if (node.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)) throw new ArgumentException("This command does not accept routes.");
+            if (action == "volume_set")
+            {
+                if (volume.ValueKind != JsonValueKind.Number || !volume.TryGetDecimal(out var db) || db is < -80 or > 18 || db * 2 != decimal.Truncate(db * 2))
+                    throw new ArgumentException("Receiver volume must be from -80 to +18 dB in half-dB increments.");
+                return new(name, action, [], db);
+            }
+            if (volume.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)) throw new ArgumentException("This command does not accept volumeDb.");
             return new(name, action, []);
         }
+        if (volume.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)) throw new ArgumentException("Routes do not accept volumeDb.");
         if (node.ValueKind != JsonValueKind.Array || node.GetArrayLength() is < 1 or > 4) throw new ArgumentException("Choose between one and four routes.");
         var outputs = new HashSet<int>();
         var routes = new List<MatrixRoute>();
