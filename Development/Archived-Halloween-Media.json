@@ -1,0 +1,467 @@
+{
+  "Archive": "ALPHA D:\\Halloween",
+  "Files": [
+    {
+      "RelativePath": ".controller-media-state.json",
+      "Length": 5930,
+      "Sha256": "2618ED632CAFACBDDEC8FBA7E9992E7D41A69FF9461630D54858559144DD7B21",
+      "ArchivedPath": ".controller-media-state.json"
+    },
+    {
+      "RelativePath": "Audio\\Creatures\\EvilRoar.wav",
+      "Length": 1704014,
+      "Sha256": "53447F1B61E90A8206CD442C66EDA0FB98259AF49BEC2DC201EACEE6DF7196A6",
+      "ArchivedPath": "Audio\\Creatures\\EvilRoar.wav"
+    },
+    {
+      "RelativePath": "Audio\\Creatures\\GiantMonsterRoar.wav",
+      "Length": 705678,
+      "Sha256": "0AA5DDD26E1F27C8870AD1BEC536D3BB8CDD8E78F545EC4518CC29A0E045ED3B",
+      "ArchivedPath": "Audio\\Creatures\\GiantMonsterRoar.wav"
+    },
+    {
+      "RelativePath": "Audio\\Creatures\\WolvesAtScaryForest.wav",
+      "Length": 1718650,
+      "Sha256": "55C7C1C5C5F04CBBBF26F4DF1BFDB2A8A3247FB4571073B260EAF4F8793C6827",
+      "ArchivedPath": "Audio\\Creatures\\WolvesAtScaryForest.wav"
+    },
+    {
+      "RelativePath": "Audio\\Effects\\Bell.wav",
+      "Length": 5251150,
+      "Sha256": "C05678CCBFE02D08CC457852207665C22A5C447C2C891DC3A78BB5620CB6C069",
+      "ArchivedPath": "Audio\\Effects\\Bell.wav"
+    },
+    {
+      "RelativePath": "Audio\\Effects\\CinematicHorrorHeartbeatTransition.wav",
+      "Length": 8994602,
+      "Sha256": "20407ED285646C7982286BC70BF7B585E84743AD665711D4D29CA1ECF51B41E6",
+      "ArchivedPath": "Audio\\Effects\\CinematicHorrorHeartbeatTransition.wav"
+    },
+    {
+      "RelativePath": "Audio\\Effects\\DistantThunderExplosion.wav",
+      "Length": 2359578,
+      "Sha256": "924022DBD5830B3BE1CB126D81861A3524C29608D4E69B9CCDBDB64A92E87B3B",
+      "ArchivedPath": "Audio\\Effects\\DistantThunderExplosion.wav"
+    },
+    {
+      "RelativePath": "Audio\\Effects\\DoorOpens.wav",
+      "Length": 893006,
+      "Sha256": "DC1E3A1CA8253F2FD97E49C123E5D6AB48BB2CD79BF785AAE6914C8A663CB9A2",
+      "ArchivedPath": "Audio\\Effects\\DoorOpens.wav"
+    },
+    {
+      "RelativePath": "Audio\\Effects\\Footsteps.wav",
+      "Length": 2011214,
+      "Sha256": "E953FD5BB83110E8B7AAA50A4696397CB7922FB924B868862AA4C487643D84A9",
+      "ArchivedPath": "Audio\\Effects\\Footsteps.wav"
+    },
+    {
+      "RelativePath": "Audio\\Effects\\HauntedSlowOrchestra.wav",
+      "Length": 5551146,
+      "Sha256": "22F921E873E32A4B61A9199AE866B5A957A52E4CF7963E7F762FA8F050CEE6BE",
+      "ArchivedPath": "Audio\\Effects\\HauntedSlowOrchestra.wav"
+    },
+    {
+      "RelativePath": "Audio\\Effects\\TerrorTransition.wav",
+      "Length": 2201970,
+      "Sha256": "EB3B9CFC109DFB6719B4398B0EFEFECBE021586E616A038C81E5EDB101DDC79A",
+      "ArchivedPath": "Audio\\Effects\\TerrorTransition.wav"
+    },
+    {
+      "RelativePath": "Audio\\Whispers\\CanYouSeeMe01.wav",
+      "Length": 565448,
+      "Sha256": "692A43C24A593DF2204ED57DF6665021C9F51B837E80D4242B148EFAB7F819FB",
+      "ArchivedPath": "Audio\\Whispers\\CanYouSeeMe01.wav"
+    },
+    {
+      "RelativePath": "Audio\\Whispers\\CanYouSeeMe02.wav",
+      "Length": 508060,
+      "Sha256": "4E2B9664B8291DD23BFC3E06810D62EA768AC7D2DCC8AA0CBB58F1332A219F9F",
+      "ArchivedPath": "Audio\\Whispers\\CanYouSeeMe02.wav"
+    },
+    {
+      "RelativePath": "Audio\\Whispers\\CanYouSeeMe03.wav",
+      "Length": 3837728,
+      "Sha256": "028427EE0A6BE591A199AD155FB5037004932A5B4B25998A543BBCE1B437A32E",
+      "ArchivedPath": "Audio\\Whispers\\CanYouSeeMe03.wav"
+    },
+    {
+      "RelativePath": "Audio\\Whispers\\ISeeYou.wav",
+      "Length": 1245262,
+      "Sha256": "05D5DD9DB440BC557A888A2EDB58011630E7D7BB77C75DDD416DC0683F0FF985",
+      "ArchivedPath": "Audio\\Whispers\\ISeeYou.wav"
+    },
+    {
+      "RelativePath": "Audio\\Whispers\\WhisperLong.wav",
+      "Length": 17096782,
+      "Sha256": "7F6585FFE625D777FDE612BDF1CED1A47F30D0137084C081042AF5FBD8CFF44F",
+      "ArchivedPath": "Audio\\Whispers\\WhisperLong.wav"
+    },
+    {
+      "RelativePath": "Backgrounds\\EnchantedForest.mp4",
+      "Length": 4190315,
+      "Sha256": "646CB4679078E33691EF6B26606503F0DDE24F54DB01A43A555F15AC00A3477C",
+      "ArchivedPath": "Backgrounds\\EnchantedForest.mp4"
+    },
+    {
+      "RelativePath": "Backgrounds\\FairyForest.mp4",
+      "Length": 83005054,
+      "Sha256": "7F4B5D7E97182872052B8A213F939589E40A8C7665AEB2EFB634DBF9DD366A44",
+      "ArchivedPath": "Backgrounds\\FairyForest.mp4"
+    },
+    {
+      "RelativePath": "Backgrounds\\SpookyForest.mp4",
+      "Length": 302703207,
+      "Sha256": "4497750F0269D0C60D5FB060CA91029DA0A0312712BFC3F282F161E74C56C53B",
+      "ArchivedPath": "Backgrounds\\SpookyForest.mp4"
+    },
+    {
+      "RelativePath": "Backgrounds\\WitchCottage.mp4",
+      "Length": 9588760,
+      "Sha256": "216CC7570C60299CC78C295439079429A1630DFE325473D68DDDDB2BBB67E352",
+      "ArchivedPath": "Backgrounds\\WitchCottage.mp4"
+    },
+    {
+      "RelativePath": "Candy\\FallingCandy.mp4",
+      "Length": 33779543,
+      "Sha256": "9A8CEE5906F181EEDDF1E515E19C6745B26BD066214A04219999A0F3766FB845",
+      "ArchivedPath": "Candy\\FallingCandy.mp4"
+    },
+    {
+      "RelativePath": "Collections\\HalloweenWindowProjection2024.mp4",
+      "Length": 22007903,
+      "Sha256": "B33F4270ECC45C27A3BA3B37CFF75CBE885DA3D545CC234D53D32CC026C51313",
+      "ArchivedPath": "Collections\\HalloweenWindowProjection2024.mp4"
+    },
+    {
+      "RelativePath": "Collections\\HalloweenWindowProjection2026.mp4",
+      "Length": 21220008,
+      "Sha256": "C9DADCCB11E0C84668F905406071F030977E4A8436481085C8C4E841FBB3B3D8",
+      "ArchivedPath": "Collections\\HalloweenWindowProjection2026.mp4"
+    },
+    {
+      "RelativePath": "Crash.mp4",
+      "Length": 2979178,
+      "Sha256": "7816E056FEE8168B3F837025347FE549A62783E6223960A37A5F5E6F96090E31",
+      "ArchivedPath": "Crash.mp4"
+    },
+    {
+      "RelativePath": "Creatures\\EvilRoar.wav",
+      "Length": 1704014,
+      "Sha256": "53447F1B61E90A8206CD442C66EDA0FB98259AF49BEC2DC201EACEE6DF7196A6",
+      "ArchivedPath": "Creatures\\EvilRoar.wav"
+    },
+    {
+      "RelativePath": "Creatures\\TRex.mp4",
+      "Length": 1868692,
+      "Sha256": "6CD9DD9B2903932ABA669F7D837674DEC6047CC367E8BD90290FEFAB2649CCEB",
+      "ArchivedPath": "Creatures\\TRex.mp4"
+    },
+    {
+      "RelativePath": "Effects\\Bell.wav",
+      "Length": 5251150,
+      "Sha256": "C05678CCBFE02D08CC457852207665C22A5C447C2C891DC3A78BB5620CB6C069",
+      "ArchivedPath": "Effects\\Bell.wav"
+    },
+    {
+      "RelativePath": "Effects\\Crash.mp4",
+      "Length": 2979178,
+      "Sha256": "7816E056FEE8168B3F837025347FE549A62783E6223960A37A5F5E6F96090E31",
+      "ArchivedPath": "Effects\\Crash.mp4"
+    },
+    {
+      "RelativePath": "Effects\\DoorOpens.wav",
+      "Length": 893006,
+      "Sha256": "DC1E3A1CA8253F2FD97E49C123E5D6AB48BB2CD79BF785AAE6914C8A663CB9A2",
+      "ArchivedPath": "Effects\\DoorOpens.wav"
+    },
+    {
+      "RelativePath": "Effects\\Footsteps.wav",
+      "Length": 2011214,
+      "Sha256": "E953FD5BB83110E8B7AAA50A4696397CB7922FB924B868862AA4C487643D84A9",
+      "ArchivedPath": "Effects\\Footsteps.wav"
+    },
+    {
+      "RelativePath": "Effects\\Warp.mp4",
+      "Length": 19357607,
+      "Sha256": "4BA6F1229EB2C557D62392EB18A55711CEFF46056A2829AF6C6EB211E6AFDCCF",
+      "ArchivedPath": "Effects\\Warp.mp4"
+    },
+    {
+      "RelativePath": "Eye.mp4",
+      "Length": 1160272,
+      "Sha256": "AF6D06BEC37D3295A1C1ECB7BC6DE437BEDE860F8597FA7C4DADA4643827164A",
+      "ArchivedPath": "Eye.mp4"
+    },
+    {
+      "RelativePath": "Eyes\\Eye.mp4",
+      "Length": 1160272,
+      "Sha256": "AF6D06BEC37D3295A1C1ECB7BC6DE437BEDE860F8597FA7C4DADA4643827164A",
+      "ArchivedPath": "Eyes\\Eye.mp4"
+    },
+    {
+      "RelativePath": "FairyTales\\RedRidingHood.mp4",
+      "Length": 175946547,
+      "Sha256": "34BAD546B3B1153C1C802E1F2BCEF856F1013AFAF350C08F27AD38A48DB89076",
+      "ArchivedPath": "FairyTales\\RedRidingHood.mp4"
+    },
+    {
+      "RelativePath": "Ghost2.mp4",
+      "Length": 6664118,
+      "Sha256": "B697CA90E5AAD456F3C9C5B7859D3EC034CEBF806219AB128F07D72267A10704",
+      "ArchivedPath": "Ghost2.mp4"
+    },
+    {
+      "RelativePath": "Ghosts.mp4",
+      "Length": 18662814,
+      "Sha256": "6B4A22C71233B4E5EF64B0ECB28D3B37A67C10AB26DEBA7AC3EE9311E2F33DF8",
+      "ArchivedPath": "Ghosts.mp4"
+    },
+    {
+      "RelativePath": "Ghosts\\DancingGhostsDual.mp4",
+      "Length": 2243445,
+      "Sha256": "69D1C9EDB389E3EC0E8B6113C6316D1174C9A78DE652E05DA0A702B1CB3FACF7",
+      "ArchivedPath": "Ghosts\\DancingGhostsDual.mp4"
+    },
+    {
+      "RelativePath": "Ghosts\\FloatingGhost.mp4",
+      "Length": 8142179,
+      "Sha256": "60728F9A45D673A199B3F7B6A7E6C18EBFF159EA1813D5A720DB3410F758C3AD",
+      "ArchivedPath": "Ghosts\\FloatingGhost.mp4"
+    },
+    {
+      "RelativePath": "Ghosts\\FlyingGhost.mp4",
+      "Length": 6666836,
+      "Sha256": "B2FF836D1A09CFA0E5EFB1558D973494030AA91EC0B6D8F07B5E4A337F172EE5",
+      "ArchivedPath": "Ghosts\\FlyingGhost.mp4"
+    },
+    {
+      "RelativePath": "Ghosts\\Ghost2.mp4",
+      "Length": 6664118,
+      "Sha256": "B697CA90E5AAD456F3C9C5B7859D3EC034CEBF806219AB128F07D72267A10704",
+      "ArchivedPath": "Ghosts\\Ghost2.mp4"
+    },
+    {
+      "RelativePath": "Ghosts\\Ghosts.mp4",
+      "Length": 18662814,
+      "Sha256": "6B4A22C71233B4E5EF64B0ECB28D3B37A67C10AB26DEBA7AC3EE9311E2F33DF8",
+      "ArchivedPath": "Ghosts\\Ghosts.mp4"
+    },
+    {
+      "RelativePath": "Ghosts\\Slimer.mp4",
+      "Length": 6014929,
+      "Sha256": "B887CC12CDEFC1F3185B818478837E31C8B92F6770C68B0C5A3116A91731D6A3",
+      "ArchivedPath": "Ghosts\\Slimer.mp4"
+    },
+    {
+      "RelativePath": "Ghosts\\WallGhost.mp4",
+      "Length": 1768845,
+      "Sha256": "30D5BA814B5C589B71A994BA8FADCEB93ACFC80F32C43C369E082A7B8D0620BA",
+      "ArchivedPath": "Ghosts\\WallGhost.mp4"
+    },
+    {
+      "RelativePath": "Originals-20261010-165753\\Crash.mp4",
+      "Length": 2980402,
+      "Sha256": "700BB2162028CC26C9D288F05B2F4C5CBE10B57A5A06F84F6CF184CD5EF64D22",
+      "ArchivedPath": "Originals-20261010-165753\\Crash.mp4"
+    },
+    {
+      "RelativePath": "Originals-20261010-165753\\Eye.mp4",
+      "Length": 1160832,
+      "Sha256": "CDEB9B4427D052F15E52242098229DBA25607C72B16A51FDC0C40E35B944DC6E",
+      "ArchivedPath": "Originals-20261010-165753\\Eye.mp4"
+    },
+    {
+      "RelativePath": "Originals-20261010-165753\\Ghost2.mp4",
+      "Length": 6668062,
+      "Sha256": "C5B883C5A61CB61C9ACD0BCBC9C08543719A1712AE4BE2A5029AEE604AC7BA7B",
+      "ArchivedPath": "Originals-20261010-165753\\Ghost2.mp4"
+    },
+    {
+      "RelativePath": "Originals-20261010-165753\\Ghosts.mp4",
+      "Length": 18692174,
+      "Sha256": "CC137A8190E7DADF4491DDAAA3E48170179EBFB6411A746F470CD138C751B40C",
+      "ArchivedPath": "Originals-20261010-165753\\Ghosts.mp4"
+    },
+    {
+      "RelativePath": "Originals-20261010-165753\\Skeleton.mp4",
+      "Length": 14615587,
+      "Sha256": "9F1858E2444D3FB06FF94BB96F6CF15EA96548462B9D5B8D5BC91EAF7A98DD0C",
+      "ArchivedPath": "Originals-20261010-165753\\Skeleton.mp4"
+    },
+    {
+      "RelativePath": "Originals-20261010-165753\\TRex.mp4",
+      "Length": 1870224,
+      "Sha256": "8F435FDC76590903604F925A7E4D44527ABB27247C17F93EDCF30BA9109F50CC",
+      "ArchivedPath": "Originals-20261010-165753\\TRex.mp4"
+    },
+    {
+      "RelativePath": "ping.mp4",
+      "Length": 813280794,
+      "Sha256": "6F0412F6FEF16E03325B3DE31E2BB26048EE8057AE83D4BA947AAE7E4586FBD0",
+      "ArchivedPath": "ping.mp4"
+    },
+    {
+      "RelativePath": "Pumpkins\\JackLantern.mp4",
+      "Length": 1601801,
+      "Sha256": "2EF48C1B1EFE1B22E5CA5306C58A3206EF8876F746C95015BA5F76256B160444",
+      "ArchivedPath": "Pumpkins\\JackLantern.mp4"
+    },
+    {
+      "RelativePath": "Removed-Skull-Original-Warp-20261012-b229d6a0da1349dba76ccf962955af3b\\.controller-media-state.json",
+      "Length": 1669,
+      "Sha256": "42033ACF351DCC89038874886E24A056C8F3A755418E6EBF9EFC6984D7EF014C",
+      "ArchivedPath": "Removed-Skull-Original-Warp-20261012-b229d6a0da1349dba76ccf962955af3b\\.controller-media-state.json"
+    },
+    {
+      "RelativePath": "Removed-Skull-Original-Warp-20261012-b229d6a0da1349dba76ccf962955af3b\\Skull.png",
+      "Length": 1213258,
+      "Sha256": "0C25BE0CC5CC73276901375CDC1C2811F08C2D0591E7C4BE1F617711F5A920CF",
+      "ArchivedPath": "Removed-Skull-Original-Warp-20261012-b229d6a0da1349dba76ccf962955af3b\\Skull.png"
+    },
+    {
+      "RelativePath": "Removed-Skull-Original-Warp-20261012-b229d6a0da1349dba76ccf962955af3b\\Warp.mp4",
+      "Length": 19366163,
+      "Sha256": "971A290187AEBE0D48CC30AA4CC7118CBF4BD991A793D3A527698C31AA0A4204",
+      "ArchivedPath": "Removed-Skull-Original-Warp-20261012-b229d6a0da1349dba76ccf962955af3b\\Warp.mp4"
+    },
+    {
+      "RelativePath": "Skeleton.mp4",
+      "Length": 14606747,
+      "Sha256": "66A1906A13709CA3C90435158FA7AFE9BA90265BE824AB0FE70C3920473FC33A",
+      "ArchivedPath": "Skeleton.mp4"
+    },
+    {
+      "RelativePath": "Skeletons\\DancingSkeletonSingle.mp4",
+      "Length": 2262002,
+      "Sha256": "48BADE09C6B7D8582D7AD710FA69B558907797074ABCE72C5E9C67AA754F3729",
+      "ArchivedPath": "Skeletons\\DancingSkeletonSingle.mp4"
+    },
+    {
+      "RelativePath": "Skeletons\\DancingSkeletonsMany.mp4",
+      "Length": 591974961,
+      "Sha256": "9A918ABE8C6B6E0CD1264BEE9B2983852167ACA837C9617482F8867167FA41B6",
+      "ArchivedPath": "Skeletons\\DancingSkeletonsMany.mp4"
+    },
+    {
+      "RelativePath": "Skeletons\\Skeleton.mp4",
+      "Length": 14606747,
+      "Sha256": "66A1906A13709CA3C90435158FA7AFE9BA90265BE824AB0FE70C3920473FC33A",
+      "ArchivedPath": "Skeletons\\Skeleton.mp4"
+    },
+    {
+      "RelativePath": "Skull.png",
+      "Length": 1213258,
+      "Sha256": "0C25BE0CC5CC73276901375CDC1C2811F08C2D0591E7C4BE1F617711F5A920CF",
+      "ArchivedPath": "Skull.png"
+    },
+    {
+      "RelativePath": "Skulls\\SkullAttackOverFog.mp4",
+      "Length": 20931528,
+      "Sha256": "6E63293F7E8F860BA1E870CF00C91389D1B5522EB9B3D3980836A180A2091DC6",
+      "ArchivedPath": "Skulls\\SkullAttackOverFog.mp4"
+    },
+    {
+      "RelativePath": "Skulls\\SkullStrobe.mp4",
+      "Length": 2376208416,
+      "Sha256": "20FBCD9F80DD2D0359239DBF411A7A75C6EF95EE29C346078FC44058E35B87F3",
+      "ArchivedPath": "Skulls\\SkullStrobe.mp4"
+    },
+    {
+      "RelativePath": "TRex.mp4",
+      "Length": 1868692,
+      "Sha256": "6CD9DD9B2903932ABA669F7D837674DEC6047CC367E8BD90290FEFAB2649CCEB",
+      "ArchivedPath": "TRex.mp4"
+    },
+    {
+      "RelativePath": "Warp.mp4",
+      "Length": 19366163,
+      "Sha256": "971A290187AEBE0D48CC30AA4CC7118CBF4BD991A793D3A527698C31AA0A4204",
+      "ArchivedPath": "Warp.mp4"
+    },
+    {
+      "RelativePath": "Whispers\\CanYouSeeMe.wav",
+      "Length": 4911182,
+      "Sha256": "7B2A88F0DB7D076CE288CFB99C65536E558BB4B5C2C1A23A9FFBEA92C95209AE",
+      "ArchivedPath": "Whispers\\CanYouSeeMe.wav"
+    },
+    {
+      "RelativePath": "Whispers\\CanYouSeeMe01.wav",
+      "Length": 565448,
+      "Sha256": "692A43C24A593DF2204ED57DF6665021C9F51B837E80D4242B148EFAB7F819FB",
+      "ArchivedPath": "Whispers\\CanYouSeeMe01.wav"
+    },
+    {
+      "RelativePath": "Whispers\\CanYouSeeMe02.wav",
+      "Length": 508060,
+      "Sha256": "4E2B9664B8291DD23BFC3E06810D62EA768AC7D2DCC8AA0CBB58F1332A219F9F",
+      "ArchivedPath": "Whispers\\CanYouSeeMe02.wav"
+    },
+    {
+      "RelativePath": "Whispers\\CanYouSeeMe03.wav",
+      "Length": 3837728,
+      "Sha256": "028427EE0A6BE591A199AD155FB5037004932A5B4B25998A543BBCE1B437A32E",
+      "ArchivedPath": "Whispers\\CanYouSeeMe03.wav"
+    },
+    {
+      "RelativePath": "Whispers\\ISeeYou.wav",
+      "Length": 1245262,
+      "Sha256": "05D5DD9DB440BC557A888A2EDB58011630E7D7BB77C75DDD416DC0683F0FF985",
+      "ArchivedPath": "Whispers\\ISeeYou.wav"
+    },
+    {
+      "RelativePath": "Whispers\\WhisperLong.wav",
+      "Length": 17096782,
+      "Sha256": "7F6585FFE625D777FDE612BDF1CED1A47F30D0137084C081042AF5FBD8CFF44F",
+      "ArchivedPath": "Whispers\\WhisperLong.wav"
+    },
+    {
+      "RelativePath": "Witches\\HoodedWitch.mp4",
+      "Length": 5294153,
+      "Sha256": "778016CD183F61F85D5D2B19597238287897DBC9C047957058057977C86B83E7",
+      "ArchivedPath": "Witches\\HoodedWitch.mp4"
+    },
+    {
+      "RelativePath": "Witches\\WitchApproach.mp4",
+      "Length": 5331067,
+      "Sha256": "FE168BEDCB6F383DAE0A46B3298CC3CFB6CB054B692934EB5AF64409C4E17C17",
+      "ArchivedPath": "Witches\\WitchApproach.mp4"
+    },
+    {
+      "RelativePath": "Witches\\WitchBrew.mp4",
+      "Length": 2322140,
+      "Sha256": "7A87517F2EC431166D578FAC71D023A89EDF5BE0C8DF8DF92AAAF5464FCD99AE",
+      "ArchivedPath": "Witches\\WitchBrew.mp4"
+    },
+    {
+      "RelativePath": "Witches\\WitchCauldron.mp4",
+      "Length": 22204581,
+      "Sha256": "5E7E19B7994E6ADA30B4A3ED7ECEE085012011089FADA0F4EE85F9DCD95ABB72",
+      "ArchivedPath": "Witches\\WitchCauldron.mp4"
+    },
+    {
+      "RelativePath": "Witches\\WitchHologram.mp4",
+      "Length": 6856938,
+      "Sha256": "17C6517AD68E5A274B56984FCF313A5F37913C8BC7385429387CB7C9DE2E6E33",
+      "ArchivedPath": "Witches\\WitchHologram.mp4"
+    },
+    {
+      "RelativePath": "Witches\\WitchOven.mp4",
+      "Length": 9588892,
+      "Sha256": "3703EB868ABB56F26CDC233438AE30574134959A8BB58D5F1152342038DB5280",
+      "ArchivedPath": "Witches\\WitchOven.mp4"
+    },
+    {
+      "RelativePath": "Zombies\\HallowindowZombies.mp4",
+      "Length": 36160279,
+      "Sha256": "604341AEF1D0341B10BEFB1C5F4D75AED4F54C4078DB9694835D18D60F704BB4",
+      "ArchivedPath": "Zombies\\HallowindowZombies.mp4"
+    },
+    {
+      "RelativePath": "Zombies\\TerrifyingZombieHorde.mp4",
+      "Length": 8983552497,
+      "Sha256": "D4F89397EEE2C73E183BDFB2242D26C99DCACEFBEBE6E026C0E71F6CEACEDA43",
+      "ArchivedPath": "Zombies\\TerrifyingZombieHorde.mp4"
+    }
+  ]
+}
