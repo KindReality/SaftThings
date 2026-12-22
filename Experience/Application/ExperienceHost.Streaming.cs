@@ -168,6 +168,9 @@ internal sealed partial class ExperienceHost
     private void ReceiveStreamingEvent(BroadcastEnvelope message)
     {
         if(message.Event!="streaming.requested")return;
+        if (message.Body.TryGetProperty("action", out var liveAction) && liveAction.ValueKind == JsonValueKind.String &&
+            liveAction.GetString() is { } live && live.StartsWith("live_", StringComparison.Ordinal))
+        { ReceiveLiveEvent(message, live); return; }
         _tasks.Run(async token=>{
             SpotifyControlsState? spotifyControls = null;
             SpotifyLibraryPage? spotifyLibrary = null;
@@ -187,6 +190,7 @@ internal sealed partial class ExperienceHost
                 var library = action is "spotify_library" or "spotify_search" or "spotify_tracks" or "spotify_recent";
                 var changePlayback = action is "spotify_seek" or "spotify_shuffle" or "spotify_repeat" or "spotify_queue" or "playlist";
                 if(!antennaCommand && !spotifyVolume && !library && !changePlayback && action is not ("spotify_ambient" or "spotify_visual" or "select" or "stop" or "status" or "play" or "pause" or "next" or "previous" or "spotify_status" or "spotify_transfer" or "spotify_reload" or "spotify_toggle_view"))throw new ArgumentException("Unknown streaming action.");
+                if (action is "select" or "stop") await InterruptLiveAsync(token);
                 if (antennaCommand || action is "select" or "stop")
                 {
                     await _spotifyViewGate.WaitAsync(token);

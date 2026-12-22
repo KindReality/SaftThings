@@ -49,6 +49,12 @@ internal sealed class ExperienceAnnouncements(Func<ExperienceOptions> options) :
         return PhotoBooth.Media.MediaLibrary.Read(path).Where(entry => !entry.IsFolder && extensions.Contains(Path.GetExtension(entry.RelativePath)))
             .Select(entry => entry.RelativePath).Order(StringComparer.OrdinalIgnoreCase).ToArray();
     }
+    public int PublishLiveResult(string requestId, byte[] payload)
+    {
+        _server.Bind(options().InventoryPort);
+        _server.PublishTransient(payload, requestId, "/live/" + requestId);
+        return _server.Port;
+    }
     public void Start() { if (_started) return; _started = true; _loop = RunAsync(); }
     public void RequestAnnouncement() { if (_signal.CurrentCount == 0) try { _signal.Release(); } catch (SemaphoreFullException) { } }
     private async Task RunAsync()

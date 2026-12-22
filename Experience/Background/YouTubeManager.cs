@@ -162,6 +162,12 @@ internal sealed class YouTubeManager(
     }
     internal bool Owns(string display, string requestId)
         => _slots.TryGetValue(display, out var slot) && slot.Request?.RequestId == requestId;
+    internal (string Status, double? Position)? LivePlayback(string display, string requestId)
+    {
+        if (!_slots.TryGetValue(display, out var slot) || slot.Request?.RequestId != requestId) return null;
+        if (slot.Request.IsStop) return ("Ended", slot.Player is YouTubePlayer ending ? ending.PositionSeconds : null);
+        return slot.Player is { } player ? (player.Status, player is YouTubePlayer actual ? actual.PositionSeconds : null) : null;
+    }
     internal bool Active(string display) => _slots.TryGetValue(display, out var slot) && slot.Request is not null;
     internal async Task ReleaseAsync(string display, CancellationToken cancellation)
     {

@@ -872,6 +872,7 @@ internal sealed partial class ExperienceHost : IAsyncDisposable
     }
     private void ReportYouTube(ExperienceRequest request, string display, string name)
     {
+        ReportLiveVideo(request, name);
         if (request.RequestId == _spotifyAmbientRequestId && name is "youtube.playing" or "youtube.failed")
             _spotifyAmbientReady?.TrySetResult(name == "youtube.playing");
         _tasks.Run(async token =>
