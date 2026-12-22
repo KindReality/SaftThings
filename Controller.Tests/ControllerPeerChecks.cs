@@ -57,6 +57,9 @@ internal static class ControllerPeerChecks
             peers.Receive(Announce(definition with { Hostname = Environment.MachineName })); await Task.Delay(30);
             Check(transport.Requests.Count == 0, "Controllers ignore their own host instead of synchronizing media with themselves");
             peers.Receive(Announce(definition)); await Until(() => peers.Definitions.Length == 1);
+            await Task.Delay(1200);
+            Check(!transport.Requests.Any(u => u.AbsolutePath == "/media") && !File.Exists(Path.Combine(localMedia, "Ghosts", "Eye.mp4")), "Peer discovery shares definitions without copying media by default");
+            settings = settings with { PeerDiscovery = settings.PeerDiscovery with { MediaSyncEnabled = true } };
             await Until(() => File.Exists(Path.Combine(localMedia, "Ghosts", "Eye.mp4")));
             Check(prepared.SequenceEqual(["peer-one"]) && File.ReadAllText(Path.Combine(localMedia, "Ghosts", "Eye.mp4")) == "remote-video", "Discovered peers prepare their media credentials and populate the local Controller library");
             Check(File.ReadAllText(Path.Combine(localMedia, "conflict.mp4")) == "local-original", "Peer synchronization preserves a newer local copy");

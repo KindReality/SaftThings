@@ -3,6 +3,7 @@ namespace Controller.Configuration;
 internal sealed record PeerDiscoveryOptions
 {
     public bool Enabled { get; init; } = true;
+    public bool MediaSyncEnabled { get; init; }
     public double MediaSyncIntervalSeconds { get; init; } = PhotoBooth.Networking.DiscoveryTiming.IntervalSeconds;
     public void Validate()
     {

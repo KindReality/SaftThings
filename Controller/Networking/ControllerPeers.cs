@@ -117,7 +117,7 @@ internal sealed class ControllerPeers(Func<ControllerOptions> options, ActivityL
                 }
                 lock (_gate)
                 {
-                    foreach (var peer in _peers.Values.Where(p => settings.PeerDiscovery.Enabled && p.Definitions is not null && Environment.TickCount64 - p.Seen < DiscoveryTiming.PeerTimeoutMilliseconds &&
+                    foreach (var peer in _peers.Values.Where(p => settings.PeerDiscovery.Enabled && settings.PeerDiscovery.MediaSyncEnabled && p.Definitions is not null && Environment.TickCount64 - p.Seen < DiscoveryTiming.PeerTimeoutMilliseconds &&
                         p.LoadedMediaRevision != p.MediaRevision &&
                         p.Copy.IsCompleted && (p.LastSync == 0 || Environment.TickCount64 - p.LastSync >= settings.PeerDiscovery.MediaSyncIntervalSeconds * 1000)))
                     { peer.LastSync = Environment.TickCount64; var host = peer.Host; var address = peer.Address; var port = peer.Port; var revision = peer.MediaRevision; peer.Copy = Task.Run(() => CopyAsync(peer, host, address, port, revision)); }
@@ -137,8 +137,8 @@ internal sealed class ControllerPeers(Func<ControllerOptions> options, ActivityL
             await _copies.WaitAsync(_stop.Token);
             try
             {
-                if (!options().PeerDiscovery.Enabled) return;
-                bool Current() => peer.Host == hostname && peer.Address == address && peer.Port == port && peer.MediaRevision == revision;
+                if (options().PeerDiscovery is not { Enabled: true, MediaSyncEnabled: true }) return;
+                bool Current() => options().PeerDiscovery is { Enabled: true, MediaSyncEnabled: true } && peer.Host == hostname && peer.Address == address && peer.Port == port && peer.MediaRevision == revision;
                 if (Environment.TickCount64 - peer.Seen >= DiscoveryTiming.PeerTimeoutMilliseconds || !Current()) return;
                 var inventory = peer.MediaInventory;
                 if (inventory is null || peer.InventoryRevision != revision)
