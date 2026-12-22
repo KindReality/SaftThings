@@ -45,6 +45,29 @@ internal static class CaptureChecks
         finally { Directory.Delete(folder, true); }
         await BackgroundChecks.OnDispatcher(async () =>
         {
+            var radioPlayers = new List<Player>();
+            var antennaProvider = new StreamingProvider(CaptureStreamingBrowser.ProviderId, "Antenna", "");
+            var antennaSurface = new CaptureSurface();
+            await using (var streaming = new StreamingManager(_ => new CaptureStreamingBrowser(defaults, (settings, _) =>
+            {
+                var player = new Player { Options = settings };
+                radioPlayers.Add(player);
+                return player;
+            })))
+            {
+                var state = await streaming.SelectAsync(antennaProvider, antennaSurface, () => false, CancellationToken.None);
+                Check(state.ActiveProviderId == "antenna" && state.WindowReady && radioPlayers[0].Options?.Mute == false,
+                    "Antenna activates the existing capture player and paired audio at full display size.");
+                state = await streaming.AntennaCommandAsync("antenna_volume_down", CancellationToken.None);
+                Check(state.Antenna?.Volume == 95 && radioPlayers[0].Options?.Volume == 95, "Antenna volume changes live without reopening capture.");
+                state = await streaming.AntennaCommandAsync("antenna_mute", CancellationToken.None);
+                Check(state.Antenna?.Muted == true && radioPlayers[0].Options?.Mute == true, "Antenna mute uses the existing capture audio control.");
+                await streaming.AntennaCommandAsync("antenna_stop", CancellationToken.None);
+                Check(radioPlayers[0].Disposed && streaming.State.ActiveProviderId is null, "Returning to normal Alpha releases the capture player.");
+                state = await streaming.SelectAsync(antennaProvider, antennaSurface, () => false, CancellationToken.None);
+                Check(radioPlayers.Count == 2 && state.Antenna?.Volume == 95 && state.Antenna?.Muted == true,
+                    "Reopening capture retains its volume and mute preferences.");
+            }
             var players = new List<Player>();
             await using var manager = new CaptureManager((_, _) => { var player = new Player(); players.Add(player); return player; });
             var output = new[] { ("DISPLAY", new Rectangle(0, 0, 1920, 1080), (nint)0) };
@@ -151,6 +174,14 @@ internal static class CaptureChecks
             }
         }
         finally { Environment.SetEnvironmentVariable("SaftThingsProfile", profile); }
+    }
+    private sealed class CaptureSurface : IBackgroundSurface
+    {
+        public string DisplayName => "DISPLAY";
+        public Rectangle Bounds => new(0, 0, 1920, 1080);
+        public nint Handle => 0;
+        public bool Available => true;
+        public Task FadeAsync(bool fadeOut, double seconds, CancellationToken cancellation) => Task.CompletedTask;
     }
     private sealed class Player : ICapturePlayer
     {

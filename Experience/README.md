@@ -527,6 +527,8 @@ Focused checks: `Experience.Tests --matrix`; `--matrix-live` identifies COM20, r
 
 
 ### HDMI capture background
+The Nexus Antenna source selects ALPHA's Center display using the existing `streaming.requested` event with `action:select` and `providerId:antenna`. It opens full-display capture with audio enabled at the configured capture volume. The correlated `antenna_volume_down`, `antenna_volume_up` and `antenna_mute` actions adjust live capture audio; `antenna_stop` releases only antenna playback. The other provider selections continue to use the shared streaming lifecycle. Tuner navigation awaits IR control.
+
 
 In configuration mode press **A, then C** to add a full-display capture background on the current display. Plain C still switches to Controller. Capture is visible through Experience's transparency beneath video/mat screens, using the same fixed, editable outside mask as G-Force. Selecting capture or G-Force replaces the background source while preserving mask identity/geometry; black/white backgrounds stop the source and retain the mask. One capture background is supported per Experience instance. YouTube temporarily suppresses capture and releases its input; stopping YouTube restores the configured source.
 

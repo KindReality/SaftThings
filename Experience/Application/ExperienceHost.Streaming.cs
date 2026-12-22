@@ -177,10 +177,17 @@ internal sealed partial class ExperienceHost
                 if(message.Device=="*"||message.IsExpired(DateTimeOffset.UtcNow))throw new ArgumentException("Streaming requires one named, live target.");
                 var action = message.Body.TryGetProperty("action", out var command) ? command.GetString() ?? "" : "";
                 var spotifyVolume = action is "spotify_volume_down" or "spotify_mute" or "spotify_volume_up";
+                var antennaCommand = action is "antenna_stop" or "antenna_volume_down" or "antenna_mute" or "antenna_volume_up";
+                var providerId = message.Body.TryGetProperty("providerId", out var requestedProvider) ? requestedProvider.GetString() : null;
+                if ((antennaCommand || providerId == CaptureStreamingBrowser.ProviderId) &&
+                    !string.Equals(_options.EffectiveDeviceName, "ALPHA", StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException("Antenna capture is configured on Alpha only.");
+                if (antennaCommand && providerId != CaptureStreamingBrowser.ProviderId)
+                    throw new ArgumentException("This command requires Antenna.");
                 var library = action is "spotify_library" or "spotify_search" or "spotify_tracks" or "spotify_recent";
                 var changePlayback = action is "spotify_seek" or "spotify_shuffle" or "spotify_repeat" or "spotify_queue" or "playlist";
-                if(!spotifyVolume && !library && !changePlayback && action is not ("spotify_ambient" or "spotify_visual" or "select" or "stop" or "status" or "play" or "pause" or "next" or "previous" or "spotify_status" or "spotify_transfer" or "spotify_reload" or "spotify_toggle_view"))throw new ArgumentException("Unknown streaming action.");
-                if (action is "select" or "stop")
+                if(!antennaCommand && !spotifyVolume && !library && !changePlayback && action is not ("spotify_ambient" or "spotify_visual" or "select" or "stop" or "status" or "play" or "pause" or "next" or "previous" or "spotify_status" or "spotify_transfer" or "spotify_reload" or "spotify_toggle_view"))throw new ArgumentException("Unknown streaming action.");
+                if (antennaCommand || action is "select" or "stop")
                 {
                     await _spotifyViewGate.WaitAsync(token);
                     holdsViewGate = true;
@@ -188,7 +195,8 @@ internal sealed partial class ExperienceHost
                 }
                 var catalog=StreamingCatalog.Load();
                 display=catalog.Display(_options,System.Windows.Forms.Screen.AllScreens.Select(s=>s.DeviceName).ToArray());
-                _streaming??=new();
+                _streaming ??= new(provider => provider.Id == CaptureStreamingBrowser.ProviderId
+                    ? new CaptureStreamingBrowser(_options.Capture) : new StreamingBrowser());
                 if(!_streamingTickAttached){_audioPoll.Tick+=StreamingTick;_streamingTickAttached=true;}
                 if (action is "select" or "stop" && _spotifySessionDisplay is { } spotifyDisplay)
                 {
@@ -197,8 +205,9 @@ internal sealed partial class ExperienceHost
                 }
                 if(action=="select"){
                     if(_standby)throw new InvalidOperationException("Experience is in standby.");
-                    var id=message.Body.TryGetProperty("providerId",out var provider)?provider.GetString():null;
-                    var selected=catalog.Provider(id??"");
+                    var selected = providerId == CaptureStreamingBrowser.ProviderId
+                        ? new StreamingProvider(CaptureStreamingBrowser.ProviderId, "Antenna", "")
+                        : catalog.Provider(providerId ?? "");
                     var surface=_displays.Select(display)??throw new InvalidOperationException("Streaming display window is unavailable.");
                     if (selected.Id == "spotify")
                     {
@@ -226,6 +235,15 @@ internal sealed partial class ExperienceHost
                     await _streaming.StopAsync(token);
                     if(wasActive)await _displays.SuppressBackgroundSourceAsync(display,false,token);
                     state=_streaming.State;
+                }
+                else if (antennaCommand)
+                {
+                    var wasAntenna = _streaming.State.ActiveProviderId == CaptureStreamingBrowser.ProviderId;
+                    if (action != "antenna_stop" && _standby) throw new InvalidOperationException("Experience is in standby.");
+                    await _streaming.AntennaCommandAsync(action, token);
+                    if (action == "antenna_stop" && wasAntenna)
+                        await _displays.SuppressBackgroundSourceAsync(display, false, token);
+                    state = StreamingSelection();
                 }
                 else if (action == "status") state = StreamingSelection();
                 else if (action is "spotify_reload" or "spotify_toggle_view")
@@ -305,6 +323,7 @@ internal sealed partial class ExperienceHost
                 commandRequestId=message.RequestId,stateVerified=reason is null,
                 activeProviderId=state?.ActiveProviderId,retainedProviderIds=state?.RetainedProviderIds??[],
                 windowReady=state?.WindowReady??false,displayName=display,reason,
+                antennaControls = state?.Antenna is { } antenna ? new { volume = antenna.Volume, muted = antenna.Muted } : null,
                 spotifyVisual = _spotifyVisual,
                 spotifyInFront = _spotifySessionDisplay is not null && _spotifyInFront,
                 spotifyLibrary = spotifyLibrary is null ? null : new

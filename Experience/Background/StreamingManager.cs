@@ -1,6 +1,6 @@
 namespace Experience;
 
-internal sealed record StreamingState(string? ActiveProviderId,string[] RetainedProviderIds,bool WindowReady);
+internal sealed record StreamingState(string? ActiveProviderId,string[] RetainedProviderIds,bool WindowReady, AntennaControls? Antenna = null);
 
 // Dispatcher-owned and serialized: park the previous provider before showing another.
 internal sealed class StreamingManager(Func<StreamingProvider,IStreamingBrowser>? create=null):IAsyncDisposable
@@ -11,7 +11,8 @@ internal sealed class StreamingManager(Func<StreamingProvider,IStreamingBrowser>
     private IBackgroundSurface? _surface;
     private bool _disposed;
     internal StreamingState State=>new(_active,_pages.Where(p=>!p.Value.HasExited).Select(p=>p.Key).ToArray(),
-        _active is not null&&_pages.TryGetValue(_active,out var browser)&&!browser.HasExited);
+        _active is not null&&_pages.TryGetValue(_active,out var browser)&&!browser.HasExited,
+        _active == CaptureStreamingBrowser.ProviderId && _pages.TryGetValue(_active, out var capture) && capture is CaptureStreamingBrowser antenna ? antenna.Controls : null);
     internal async Task<StreamingState> SelectAsync(StreamingProvider provider,IBackgroundSurface surface,Func<bool> expired,CancellationToken token)
     {
         await _gate.WaitAsync(token);
@@ -40,6 +41,26 @@ internal sealed class StreamingManager(Func<StreamingProvider,IStreamingBrowser>
         catch{_pages.Remove(id);await page.DisposeAsync();throw;}
     }
     internal async Task StopAsync(CancellationToken token){await _gate.WaitAsync(token);try{await ParkActive(token);}finally{_gate.Release();}}
+    internal async Task<StreamingState> AntennaCommandAsync(string action, CancellationToken token)
+    {
+        await _gate.WaitAsync(token);
+        try
+        {
+            if (action == "antenna_stop")
+            {
+                if (_active == CaptureStreamingBrowser.ProviderId) await ParkActive(token);
+            }
+            else
+            {
+                if (_active != CaptureStreamingBrowser.ProviderId || !_pages.TryGetValue(_active, out var page) ||
+                    page is not CaptureStreamingBrowser antenna)
+                    throw new InvalidOperationException("Select Antenna first.");
+                antenna.AdjustVolume(action);
+            }
+            return State;
+        }
+        finally { _gate.Release(); }
+    }
     internal void Refresh(){if(_surface is {Available:true} surface&&_active is not null&&_pages.TryGetValue(_active,out var page)&&!page.HasExited)page.Place(surface);}
     public async ValueTask DisposeAsync(){_disposed=true;await _gate.WaitAsync();try{foreach(var page in _pages.Values)await page.DisposeAsync();_pages.Clear();_active=null;}finally{_gate.Release();_gate.Dispose();}}
 }
