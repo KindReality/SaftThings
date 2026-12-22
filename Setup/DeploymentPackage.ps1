@@ -82,5 +82,12 @@ function Publish-SaftDeployment([string]$Source,[string]$Destination) {
         }
         if ((Get-SaftPackageFingerprint $Destination) -cne (Get-SaftPackageFingerprint $snapshot)) {throw 'Published manifest bytes differ from the tested package.'}
         Write-Host ('Published verified package to '+$Destination+'. Configuration and media retained.')
+        $hostReleases=@(Get-ChildItem -LiteralPath $Destination -Directory | Where-Object {
+            $_.Name -match '^(Controller|Experience)\.[A-Za-z0-9-]{1,15}$' -and
+                (Test-Path -LiteralPath (Join-Path $_.FullName 'build-manifest.sha256'))
+        })
+        if ($hostReleases.Count) {
+            Write-Warning ('Host-specific update sources remain in this deployment: '+($hostReleases.Name -join ', ')+'. Those hosts do not follow the common package updates until the overrides are reconciled.')
+        }
     } finally {Remove-SaftDeploymentSnapshot $snapshot}
 }

@@ -7,7 +7,7 @@ Keep the repository at its existing location. Windows x64 and the .NET 9 SDK are
 - `Build.cmd` builds the Release solution and verifies a complete package under `artifacts\preview`. Ordinary `dotnet build SaftThings.sln -c Release -m:1` also creates preview packages. Builds never write to the installation share, regardless of the registered SaftThings variable.
 - `Preview.cmd` starts the preview Controller and Experience with separate configuration, caches, programs and logs. Close installed copies first: preview shares the normal single-instance and global-shortcut behavior. Attach a debugger to these preview processes when needed.
 - `Preview.cmd -Action StopPreview` stops only the preview processes.
-- `Publish.cmd` promotes the exact verified preview package to `%PROGRAMDATA%\SaftThings\Deployment`. It does not rebuild, overwrite working configuration/media, or require a preview to be running. A changed/incomplete package is rejected before touching deployment. Both app manifests are published after all payload files.
+- `Publish.cmd` promotes the exact verified preview package to `%PROGRAMDATA%\SaftThings\Deployment`. It does not rebuild, overwrite host settings/media, or require a preview to be running. A changed/incomplete package is rejected before touching deployment. Both app manifests are published after all payload files, including the managed streaming catalog.
 
 For automation, call `Development\Workflow.ps1 -Action Build|Preview|StopPreview|Publish`. Publishing accepts an explicit `-Destination` for an isolated test or authorized remote destination. A failed build cannot publish a partially updated preview: Build.cmd records both verified manifest fingerprints.
 
@@ -28,6 +28,16 @@ Run `Setup-Primary.cmd` locally once on the primary, from the repository after b
 - TEMP: disposable verification/update staging only.
 
 The persistent user SaftThings variable identifies the published UNC source, not the repository or executable cache. Preview overrides it only in its own processes. See INSTALLATION.md for credentials, migration and primary preparation.
+
+## ALPHA and BETA development
+
+ALPHA is the primary development and publishing machine. Use the same Controller and Experience release for both computers; their hardware and screen settings belong in `Configuration\<App>\appsettings.<HOST>.json`. BETA owns the USB Antenna capture card and its single HDMI display (matrix input 2); keep its capture device names, transparent idle background, mute and quiet test volume in BETA's configuration. ALPHA has its own display mapping and theater hardware. The Nexus viewer and Home Assistant bridge remain in KindReality/SaftTechnologies and must target BETA for Antenna.
+
+1. Work from current SaftThings main in a clean checkout or isolated worktree. Build, run relevant tests, and commit/push the verified release. Run `Publish.cmd` on ALPHA to publish the complete common pair to `C:\ProgramData\SaftThings\Deployment` (`\\ALPHA\SaftThings`). Do this for stable releases even when testing a host-specific package. The publisher preserves host configuration and existing media and promotes manifests last.
+2. On BETA, use the normal Windows account and run the share installer from a standalone Windows terminal or Explorer. If the share requires authentication, use a permitted ALPHA share credential; setup saves working network credentials for this Windows user. A BETA installation currently using a local deployment can run its existing `install.cmd -Root "\\ALPHA\SaftThings"` to transition safely. This keeps its local configuration and uses the normal updater. See [installation](INSTALLATION.md#beta-and-antenna).
+3. The automatic updater checks the selected package and restarts from verified local binaries when it changes. A local deployment root is useful when the share is unavailable, but updates there require BETA to pull, build, and publish each release locally. A folder such as `Experience.ALPHA` or `Controller.BETA` with a manifest is an intentional host-specific override; publishing the common pair does not update a host watching an override. Use overrides for isolated tests and reconcile them deliberately before standardizing the hosts on the common release.
+4. The versioned `Setup\streaming-catalog.json` is the deployment asset copied from `house/home-assistant/streaming/experience-catalog.json` in SaftTechnologies. When provider/display mappings change, synchronize that file in SaftThings as part of the release. Build and publish automatically install it at `Configuration\Experience\streaming-catalog.json`; Experience reads it before refreshing its own offline cache. BETA does not need a second repository or manual cache copying to install the current catalog.
+5. Verify BETA's Controller catalog and Experience inventory on TCP 54244 and 54245, one available physical display, and the `streaming.requested` BETA status response. Verify Antenna picture and audio at or below 5% volume, then stop and confirm completion. Keep the current HDMI routing unless the owner authorizes a change.
 
 ## Checks
 

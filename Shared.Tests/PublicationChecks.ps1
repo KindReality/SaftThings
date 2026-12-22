@@ -30,8 +30,12 @@ try {
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path));[IO.File]::WriteAllText($path,'preserved local data')
     }
     [IO.File]::WriteAllText((Join-Path $destination $catalog),'previous catalog')
+    $hostOverride=Join-Path $destination 'Experience.ALPHA\build-manifest.sha256'
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($hostOverride))
+    [IO.File]::WriteAllText($hostOverride,'host-specific release')
     Publish-SaftDeployment -Source $snapshot -Destination $destination
     if ((Get-FileSha256 (Join-Path $destination $catalog)) -cne $catalogHash) {throw 'Updating a deployment did not replace its previous streaming catalog.'}
+    if ([IO.File]::ReadAllText($hostOverride) -cne 'host-specific release') {throw 'A common publication overwrote a host-specific release.'}
     if ((Get-SaftPackageFingerprint $destination) -cne (Get-SaftPackageFingerprint $snapshot)) {throw 'Publication rebuilt or changed manifest bytes.'}
     foreach ($relative in $retained) {
         if ([IO.File]::ReadAllText((Join-Path $destination $relative)) -cne 'preserved local data') {throw 'Publication overwrote working data.'}
