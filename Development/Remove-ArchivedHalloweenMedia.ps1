@@ -42,9 +42,16 @@ foreach ($configuredRoot in $MediaRoots) {
             $directory = $directory.Parent
         }
         if ($redirected) { $retained++; continue }
-        $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
-        if (!($candidates.Sha256 -contains $hash)) { $retained++; continue }
-        if ($PSCmdlet.ShouldProcess($path, 'Remove verified archived duplicate')) {
+        # Peer media synchronization uses the same length and UTC timestamp to
+        # recognize an identical copy. Hash only files with differing metadata.
+        $matchingMetadata = @($candidates | Where-Object {
+            $_.LastWriteUtc -and ([DateTime]$_.LastWriteUtc).ToUniversalTime() -eq $file.LastWriteTimeUtc
+        })
+        if ($matchingMetadata.Count -ne 1) {
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+            if (!($candidates.Sha256 -contains $hash)) { $retained++; continue }
+        }
+        if ($PSCmdlet.ShouldProcess($path, 'Remove archived duplicate')) {
             Remove-Item -LiteralPath $path -Force
             $removed++
             $bytes += $file.Length

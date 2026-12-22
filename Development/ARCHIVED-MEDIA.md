@@ -8,6 +8,6 @@ On Beta or another host, stop Controller and Experience, pull the latest source,
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Development\Remove-ArchivedHalloweenMedia.ps1
 ```
 
-The command checks the two local SaftThings Media folders and removes only exact, SHA-256-verified archived duplicates. It retains unmatched files, including household announcements. For a different Windows profile, pass its exact Controller and Experience Media folders using `-MediaRoots`. Deploy the updated Controller before restarting the applications. Automatic Controller peer media copying is disabled by default while peer discovery remains available.
+The command checks the two local SaftThings Media folders and removes copies matching the verified archive by path, size and UTC modification time, with SHA-256 verification for metadata discrepancies. It retains unmatched files, including household announcements. For a different Windows profile, pass its exact Controller and Experience Media folders using `-MediaRoots`. Deploy the updated Controller before restarting the applications. Automatic Controller peer media copying is disabled by default while peer discovery remains available.
 
 To restore seasonal media later, copy the desired files from the archive into the active Controller Media folder and explicitly enable `PeerDiscovery.MediaSyncEnabled` on Controllers that should receive the library.
