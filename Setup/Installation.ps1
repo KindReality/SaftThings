@@ -195,13 +195,13 @@ function Get-SaftShareConnectionError([string]$SharePath,[int]$Code) {
     return ($reason+' '+$SharePath+' (Windows error '+$Code+'): '+$detail)
 }
 function Assert-SaftShareAccess([string]$SharePath) {
-    if (Test-Path -LiteralPath $SharePath -PathType Container) {return}
+    if (Test-Path -LiteralPath $SharePath -PathType Container -ErrorAction SilentlyContinue) {return}
     if ($SharePath -notmatch '^\\\\([^\\]+)\\([^\\]+)(?:\\|$)') {throw 'Expected an absolute network share path.'}
     $server=$Matches[1];$remote='\\'+$server+'\'+$Matches[2]
     $result=Connect-SaftShare $remote
     if ($result -in @(5,86,1244,1326,1330,1331,1385,1909)) {Save-SaftShareCredential -Server $server -SharePath $SharePath}
     elseif ($result -ne 0) {throw (Get-SaftShareConnectionError $remote $result)}
-    if (!(Test-Path -LiteralPath $SharePath -PathType Container)) {throw ('Connected to '+$remote+' but cannot read '+$SharePath+'. Check the folder location and NTFS permissions.')}
+    if (!(Test-Path -LiteralPath $SharePath -PathType Container -ErrorAction SilentlyContinue)) {throw ('Connected to '+$remote+' but cannot read '+$SharePath+'. Check the folder location and NTFS permissions.')}
 }
 function Set-SaftStoredCredential([string]$Server,[PSCredential]$Credential) {
     # Windows Credential Manager protects the secret; it is never a command-line argument.

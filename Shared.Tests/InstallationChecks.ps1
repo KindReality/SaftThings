@@ -50,10 +50,17 @@ try {
         $originalCredentialSaver=(Get-Item Function:\Save-SaftShareCredential).ScriptBlock
         try {
             function Test-Path {
+                [CmdletBinding()]
                 param($LiteralPath,$PathType)
-                if ($LiteralPath -eq '\\SHOWHUB\SaftThings') {return $script:shareReadable}
+                if ($LiteralPath -eq '\\SHOWHUB\SaftThings') {
+                    if (!$script:shareReadable -and $script:sharePermissionDenied) {
+                        Write-Error -Message 'Access is denied.' -Category PermissionDenied
+                    }
+                    return $script:shareReadable
+                }
                 Microsoft.PowerShell.Management\Test-Path @PSBoundParameters
             }
+            $script:sharePermissionDenied=$false
             function Save-SaftShareCredential {param($Server,$SharePath) $script:credentialPrompts++;$script:shareReadable=$true}
             $script:credentialPrompts=0;$script:shareReadable=$true;$script:connectedShare=$null
             Assert-SaftShareAccess '\\SHOWHUB\SaftThings'
@@ -65,9 +72,23 @@ try {
             $offline=$false
             try {Assert-SaftShareAccess '\\SHOWHUB\SaftThings'} catch {$offline=$_.Exception.Message -like '*could not be reached*'}
             if (!$offline -or $script:credentialPrompts) {throw 'An offline primary was reported as a password problem.'}
-            $script:shareReadable=$false;$script:connectionResult=1326
-            Assert-SaftShareAccess '\\SHOWHUB\SaftThings'
-            if ($script:credentialPrompts -ne 1) {throw 'A genuine authentication failure did not request credentials.'}
+            $script:sharePermissionDenied=$true
+            foreach ($code in @(5,1326)) {
+                $script:shareReadable=$false;$script:connectionResult=$code
+                $promptsBefore=$script:credentialPrompts
+                Assert-SaftShareAccess '\\SHOWHUB\SaftThings'
+                if ($script:credentialPrompts -ne ($promptsBefore+1)) {throw 'An access-denied provider error prevented the credential prompt.'}
+            }
+            $script:shareReadable=$false;$script:connectionResult=1219
+            $conflict=$false
+            try {Assert-SaftShareAccess '\\SHOWHUB\SaftThings'} catch {$conflict=$_.Exception.Message -like '*another account*'}
+            if (!$conflict -or $script:credentialPrompts -ne 2) {throw 'A conflicting Windows session was misreported as a password problem.'}
+            # The share can accept a connection while its NTFS ACL still denies access.
+            function Connect-SaftShare {param($SharePath,$Credential) return 0}
+            $script:shareReadable=$false
+            $denied=$false
+            try {Assert-SaftShareAccess '\\SHOWHUB\SaftThings'} catch {$denied=$_.Exception.Message -like '*NTFS permissions*'}
+            if (!$denied -or $script:credentialPrompts -ne 2) {throw 'A connected but unreadable folder lost its actionable permissions diagnostic.'}
         } finally {
             Set-Item Function:\Save-SaftShareCredential $originalCredentialSaver
             Remove-Item Function:\Test-Path
@@ -80,7 +101,7 @@ try {
         Set-Item Function:\Set-SaftStoredCredential $originalCredentialWriter
         Set-Item Function:\Connect-SaftShare $originalShareConnector
         Remove-Variable savedShareCredential -Scope Script -ErrorAction SilentlyContinue
-        Remove-Variable connectionResult,connectedShare,connectedUser,shareReadable,credentialPrompts -Scope Script -ErrorAction SilentlyContinue
+        Remove-Variable connectionResult,connectedShare,connectedUser,shareReadable,sharePermissionDenied,credentialPrompts -Scope Script -ErrorAction SilentlyContinue
     }
     $root=Join-Path $fixture "share & user's packages"
     foreach ($app in @('Controller','Experience')) {
