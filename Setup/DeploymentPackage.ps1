@@ -18,18 +18,19 @@ function New-SaftDeploymentSnapshot([string]$Source) {
             $stage=New-VerifiedApplicationStage (Join-Path $Source $app) $app
             [IO.Directory]::Move($stage,(Join-Path $snapshot $app))
         }
-        # Root setup files must be exactly the files tested in both app packages.
+        # Root setup files and the managed streaming catalog must be exactly the files tested in both app packages.
         $onboarding=Join-Path $snapshot 'Controller\Onboarding'
         foreach ($file in Get-ChildItem -LiteralPath $onboarding -Recurse -File) {
             $relative=$file.FullName.Substring($onboarding.Length+1)
+            if ($relative -match '^(Configuration|Media|logs)(\\|/|$)' -and $relative -ine 'Configuration\Experience\streaming-catalog.json') {throw 'A package attempted to overwrite deployment data.'}
             $other=Join-Path $snapshot ('Experience\Onboarding\'+$relative)
             if (!(Test-Path -LiteralPath $other) -or (Get-FileSha256 $other) -cne (Get-FileSha256 $file.FullName)) {throw 'Controller and Experience setup files differ. Build the complete solution.'}
             $target=Join-Path $snapshot $relative
             [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
             [IO.File]::Copy($file.FullName,$target,$false)
         }
-        foreach ($name in @('install.cmd','Setup-Primary.cmd','Install-SaftThings.ps1')) {
-            if (!(Test-Path -LiteralPath (Join-Path $snapshot $name))) {throw ('Missing deployment entry point: '+$name)}
+        foreach ($name in @('install.cmd','Setup-Primary.cmd','Install-SaftThings.ps1','Configuration\Experience\streaming-catalog.json')) {
+            if (!(Test-Path -LiteralPath (Join-Path $snapshot $name))) {throw ('Missing required deployment file: '+$name+'. Build the complete solution.')}
         }
         return $snapshot
     } catch {Remove-SaftDeploymentSnapshot $snapshot;throw}
@@ -59,7 +60,8 @@ function Publish-SaftDeployment([string]$Source,[string]$Destination) {
         foreach ($file in Get-ChildItem -LiteralPath $snapshot -Recurse -File) {
             $relative=$file.FullName.Substring($snapshot.Length+1)
             $target=[IO.Path]::GetFullPath((Join-Path $Destination $relative))
-            if (!$target.StartsWith($Destination+'\',[StringComparison]::OrdinalIgnoreCase) -or $relative -match '^(Configuration|Media|logs)(\\|/|$)') {throw 'A package attempted to overwrite deployment data.'}
+            if (!$target.StartsWith($Destination+'\',[StringComparison]::OrdinalIgnoreCase) -or
+                ($relative -match '^(Configuration|Media|logs)(\\|/|$)' -and $relative -ine 'Configuration\Experience\streaming-catalog.json')) {throw 'A package attempted to overwrite deployment data.'}
             if ($file.Name -eq 'build-manifest.sha256') {$manifests.Add([pscustomobject]@{Source=$file.FullName;Target=$target});continue}
             [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
             $pending=$target+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
@@ -69,6 +71,8 @@ function Publish-SaftDeployment([string]$Source,[string]$Destination) {
             } finally {if ([IO.File]::Exists($pending)) {[IO.File]::Delete($pending)}}
         }
         # Publish all app manifests only after every app/setup payload is in place.
+        $catalog='Configuration\Experience\streaming-catalog.json'
+        if ((Get-FileSha256 (Join-Path $Destination $catalog)) -cne (Get-FileSha256 (Join-Path $snapshot $catalog))) {throw 'Published streaming catalog bytes differ from the tested package.'}
         foreach ($manifest in $manifests) {
             $pending=$manifest.Target+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
             try {

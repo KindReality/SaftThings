@@ -1,2 +1,4 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# Keep the exact deployed catalog bytes from SaftTechnologies.
+Setup/streaming-catalog.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

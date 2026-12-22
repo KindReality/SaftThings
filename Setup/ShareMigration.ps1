@@ -5,6 +5,9 @@ function Copy-SaftCurrentConfiguration([string]$Source,[string]$Destination,[str
         if ($file.Name -match '\.(lock|tmp)$') {continue}
         $relative=$file.FullName.Substring($sourceFolder.Length+1)
         $target=Join-Path $Destination ('Configuration\'+$relative)
+        # A new package owns its streaming catalog. Preserve a legacy copy only
+        # when the destination package did not provide one.
+        if ($relative -ieq 'Experience\streaming-catalog.json' -and (Test-Path -LiteralPath $target -PathType Leaf)) {continue}
         if (Test-Path -LiteralPath $target) {
             if ((Get-SaftHash $target) -ceq (Get-SaftHash $file.FullName)) {continue}
             $previous=Join-Path $Backup ('Configuration\'+$relative)

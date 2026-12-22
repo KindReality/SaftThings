@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json;
 using PhotoBooth.Configuration;
+using PhotoBooth.Diagnostics;
 
 namespace Experience;
 
@@ -9,15 +10,50 @@ internal sealed record StreamingDisplay(string? DisplayAlias, bool SingleDisplay
 internal sealed record StreamingCatalog(StreamingProvider[] Providers, Dictionary<string, StreamingDisplay> DeviceTargets)
 {
     internal static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
-    internal static string PathName => Path.Combine(ApplicationPaths.DataRoot(), "Streaming", "catalog.json");
-    internal static StreamingCatalog Load()
+    private static readonly object LoadGate = new();
+
+    internal static StreamingCatalog Load(string? deploymentRoot = null, string? localApplicationData = null)
     {
-        if(File.Exists(PathName))return Parse(File.ReadAllText(PathName));
-        var shared=Path.Combine(Path.GetDirectoryName(MachineConfigurationFiles.Resolve("Experience"))!,"streaming-catalog.json");
-        var json=File.ReadAllText(shared);var catalog=Parse(json);
-        Directory.CreateDirectory(Path.GetDirectoryName(PathName)!);
-        File.WriteAllText(PathName,json); // Validated local cache for later offline use.
-        return catalog;
+        var cache = Path.Combine(ApplicationPaths.DataRoot(localApplicationData), "Streaming", "catalog.json");
+        lock (LoadGate)
+        {
+            string json;
+            try
+            {
+                var deployed = Path.Combine(Path.GetDirectoryName(MachineConfigurationFiles.Resolve("Experience", deploymentRoot))!,
+                    "streaming-catalog.json");
+                json = File.ReadAllText(deployed);
+            }
+            catch (Exception error) when ((error is IOException or UnauthorizedAccessException or InvalidOperationException) && File.Exists(cache))
+            {
+                return Parse(File.ReadAllText(cache));
+            }
+
+            // A readable deployment is authoritative. An invalid catalog must fail before changing the offline cache.
+            var catalog = Parse(json);
+            try
+            {
+                if (File.Exists(cache) && File.ReadAllText(cache) == json) return catalog;
+
+                Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
+                var temporary = cache + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    File.WriteAllText(temporary, json);
+                    File.Move(temporary, cache, overwrite: true);
+                }
+                finally
+                {
+                    if (File.Exists(temporary)) File.Delete(temporary);
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // The cache is only for offline use; a temporarily inaccessible cache must not block a valid deployment.
+                Telemetry.Warning("StreamingCatalogCacheUpdateFailed", new { Reason = error.Message });
+            }
+            return catalog;
+        }
     }
     internal static StreamingCatalog Parse(string json)
     {

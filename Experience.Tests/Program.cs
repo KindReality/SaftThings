@@ -8,6 +8,7 @@ internal static class TestSuites
         if (arguments.SequenceEqual(["--home-assistant-background"])) { await HomeAssistantBackgroundChecks.Run(); return; }
         if (arguments.Length == 2 && arguments[0] == "--home-assistant-connect") { await HomeAssistantBackgroundChecks.Connect(arguments[1]); return; }
         if (arguments.SequenceEqual(["--capture"])) { await CaptureChecks.Run(); return; }
+        if (arguments.SequenceEqual(["--streaming-catalog"])) { StreamingCatalogChecks.Run(); return; }
         if (arguments.SequenceEqual(["--capture-host-live"])) { await CaptureChecks.HostLive(); return; }
         if (arguments.SequenceEqual(["--capture-live"])) { await CaptureChecks.Live(); return; }
         if (arguments.SequenceEqual(["--capture-synthetic"])) { await CaptureChecks.Live(fake: true); return; }
@@ -338,6 +339,7 @@ internal static class TestSuites
             IdleMouseCursorChecks.Run();
             DisplayBackgroundChecks.Run();
             await BackgroundPersistenceChecks.Run();
+            StreamingCatalogChecks.Run();
             await SpotifyChecks.Run();
             BackgroundSelectionChecks.Run();
             await ScreenTransparencyChecks.Run();

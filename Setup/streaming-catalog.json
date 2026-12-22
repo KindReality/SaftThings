@@ -1,0 +1,37 @@
+{
+  "providers": [
+    {
+      "id": "netflix",
+      "label": "Netflix",
+      "url": "https://www.netflix.com/browse"
+    },
+    {
+      "id": "hulu",
+      "label": "Hulu",
+      "url": "https://www.hulu.com/hub/home"
+    },
+    {
+      "id": "paramount_plus",
+      "label": "Paramount+",
+      "url": "https://www.paramountplus.com/"
+    },
+    {
+      "id": "prime_video",
+      "label": "Prime Video",
+      "url": "https://www.primevideo.com/"
+    },
+    {
+      "id": "spotify",
+      "label": "Spotify",
+      "url": "https://open.spotify.com/"
+    }
+  ],
+  "deviceTargets": {
+    "ALPHA": {
+      "displayAlias": "Center"
+    },
+    "BETA": {
+      "singleDisplay": true
+    }
+  }
+}

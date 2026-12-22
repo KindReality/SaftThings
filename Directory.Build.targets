@@ -9,6 +9,7 @@
     <None Include="$(MSBuildThisFileDirectory)install.cmd;$(MSBuildThisFileDirectory)Setup-Primary.cmd;$(MSBuildThisFileDirectory)Install-SaftThings.ps1" Link="Onboarding\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(MSBuildThisFileDirectory)ONBOARDING.txt;$(MSBuildThisFileDirectory)INSTALLATION.md" Link="Onboarding\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(MSBuildThisFileDirectory)Setup\*.ps1" Link="Onboarding\Setup\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)Setup\streaming-catalog.json" Link="Onboarding\Configuration\Experience\streaming-catalog.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(MSBuildThisFileDirectory)Shared\Networking\NetworkAccess.ps1" Link="Onboarding\Setup\NetworkAccess.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(MSBuildThisFileDirectory)Shared\Updates\Stage-ApplicationUpdate.ps1" Link="Onboarding\Setup\Stage-ApplicationUpdate.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(MSBuildThisFileDirectory)Shared\Configuration\DeploymentDirectory.ps1" Link="Onboarding\Setup\DeploymentDirectory.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
