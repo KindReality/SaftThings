@@ -13,15 +13,17 @@ internal sealed class YouTubeMusicLookup
 
     internal async Task<string?> FindAsync(LiveTrack track, CancellationToken token)
     {
-        var key = Environment.GetEnvironmentVariable("SAFTTHINGS_YOUTUBE_API_KEY");
+        var key = YouTubeDataApiKey.Read();
         if (string.IsNullOrWhiteSpace(key)) return null;
         if (_cache.TryGetValue(track.Id, out var cached) && cached.Expires > DateTimeOffset.UtcNow) return cached.Video;
         var search = Uri.EscapeDataString(track.Title + " " + track.Artist + " official music video");
-        var url = "https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&videoEmbeddable=true&maxResults=5&q=" + search + "&key=" + Uri.EscapeDataString(key);
+        var url = "https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&videoEmbeddable=true&maxResults=5&q=" + search;
         string? match = null;
         try
         {
-            using var response = await Http.GetAsync(url, token);
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.Add("X-Goog-Api-Key", key);
+            using var response = await Http.SendAsync(request, token);
             if (!response.IsSuccessStatusCode) return null;
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
             foreach (var result in json.RootElement.GetProperty("items").EnumerateArray())

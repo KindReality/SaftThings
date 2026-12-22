@@ -31,7 +31,7 @@ internal sealed class YouTubeAmbientCatalog
         try
         {
             if (!refresh && _playlist == playlist && _expires > DateTimeOffset.UtcNow) return _rows;
-            var key = Environment.GetEnvironmentVariable("SAFTTHINGS_YOUTUBE_API_KEY");
+            var key = YouTubeDataApiKey.Read();
             try
             {
                 _rows = string.IsNullOrWhiteSpace(key)
@@ -73,9 +73,13 @@ internal sealed class YouTubeAmbientCatalog
         do
         {
             var url = "https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=50&playlistId=" + playlist +
-                "&fields=nextPageToken,items(snippet(title,resourceId/videoId))&key=" + Uri.EscapeDataString(key);
+                "&fields=nextPageToken,items(snippet(title,resourceId/videoId))";
             if (page is not null) url += "&pageToken=" + Uri.EscapeDataString(page);
-            using var json = JsonDocument.Parse(await Http.GetStringAsync(url, deadline.Token));
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.Add("X-Goog-Api-Key", key);
+            using var response = await Http.SendAsync(request, deadline.Token);
+            response.EnsureSuccessStatusCode();
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(deadline.Token));
             foreach (var item in json.RootElement.GetProperty("items").EnumerateArray())
             {
                 var snippet = item.GetProperty("snippet");

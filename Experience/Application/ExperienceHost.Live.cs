@@ -152,7 +152,8 @@ internal sealed partial class ExperienceHost
                 else { _livePosition = playback.Value.Position; if (playback.Value.Status == "Ended") _livePhase = "ended"; }
             }
         }
-        return new { itemId = _liveItemId, track = _liveTrack, provider = _liveProvider, phase = _livePhase, positionSeconds = _livePosition };
+        return new { itemId = _liveItemId, track = _liveTrack, provider = _liveProvider, phase = _livePhase,
+            positionSeconds = _livePosition, youtubeLookupConfigured = YouTubeDataApiKey.Read() is not null };
     }
 
     private async Task StopLiveAsync(SpotifyPlaybackClient spotify, CancellationToken token)
