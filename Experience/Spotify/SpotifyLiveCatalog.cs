@@ -145,6 +145,20 @@ internal sealed partial class SpotifyPlaybackClient
         RequireSuccess(response);
     }
 
+    internal async Task ResumeLiveLocalAsync(string host, LiveTrack track, CancellationToken token,
+        string? confirmedTrackId, string confirmedDeviceId)
+    {
+        var player = await ReadAsync(token);
+        if (player is null || player.Playing || !player.DeviceActive || player.DeviceRestricted ||
+            player.DeviceId != confirmedDeviceId || !string.Equals(player.DeviceName, host, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(player.DeviceType, "Computer", StringComparison.OrdinalIgnoreCase) ||
+            !track.Matches(player, confirmedTrackId)) return;
+        var session = await ConnectedAsync(token);
+        using var response = await SendSpotifyAsync(session, HttpMethod.Put,
+            "/me/player/play?device_id=" + Uri.EscapeDataString(confirmedDeviceId), null, token);
+        RequireSuccess(response);
+    }
+
     private async Task<JsonDocument> ReadLiveDocumentAsync(string path, CancellationToken token)
     {
         var session = await ConnectedAsync(token);

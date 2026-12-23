@@ -54,9 +54,9 @@ internal static class SpotifyChecks
             id, name = "Your Woman", type = "track", duration_ms = 259893,
             external_ids = new { isrc = recording }, linked_from = new { id = linked }
         });
-        string Player(string id, string? recording, string? linked = null, string deviceId = "beta", string deviceType = "Computer") => JsonSerializer.Serialize(new
+        string Player(string id, string? recording, string? linked = null, string deviceId = "beta", string deviceType = "Computer", bool playing = true) => JsonSerializer.Serialize(new
         {
-            is_playing = true, currently_playing_type = "track", progress_ms = 17000, repeat_state = "off", shuffle_state = false,
+            is_playing = playing, currently_playing_type = "track", progress_ms = 17000, repeat_state = "off", shuffle_state = false,
             item = new { uri = "spotify:track:" + id, name = "Your Woman", external_ids = new { isrc = recording }, linked_from = new { id = linked } },
             device = new { id = deviceId, name = "BETA", type = deviceType, is_active = true, is_restricted = false }
         });
@@ -118,6 +118,23 @@ internal static class SpotifyChecks
             await client.PauseLiveLocalAsync("BETA", selected, default, actual, "beta");
             Check(handler.Calls == calls + 3 && handler.Methods.TakeLast(3).All(method => method == "GET"),
                 "A different recording, changed device identity, or non-computer destination is not paused by Live cleanup.");
+            handler.Replies.Enqueue(_ => Json(Player(actual, null, playing: false)));
+            handler.Replies.Enqueue(request =>
+            {
+                Check(request.Method == HttpMethod.Put && request.RequestUri!.PathAndQuery == "/v1/me/player/play?device_id=beta" &&
+                      request.Content is null, "Resuming Live preserves the exact paused recording and position on Beta.");
+                return new(HttpStatusCode.NoContent);
+            });
+            await client.ResumeLiveLocalAsync("BETA", selected, default, actual, "beta");
+            calls = handler.Calls;
+            handler.Replies.Enqueue(_ => Json(Player(unrelated, "GBABC9700002", playing: false)));
+            await client.ResumeLiveLocalAsync("BETA", selected, default, actual, "beta");
+            handler.Replies.Enqueue(_ => Json(Player(actual, isrc, deviceId: "different", playing: false)));
+            await client.ResumeLiveLocalAsync("BETA", selected, default, actual, "beta");
+            handler.Replies.Enqueue(_ => Json(Player(actual, isrc, playing: true)));
+            await client.ResumeLiveLocalAsync("BETA", selected, default, actual, "beta");
+            Check(handler.Calls == calls + 3 && handler.Methods.TakeLast(3).All(method => method == "GET"),
+                "Resuming Live is idempotent and does not play a different recording or device.");
         }
         finally { Directory.Delete(directory, true); }
     }
