@@ -16,7 +16,9 @@ internal sealed class YouTubeWatchException(string message) : InvalidOperationEx
 internal sealed record YouTubeWatchSample(bool Target, bool Video, bool Advertisement, bool Error, bool Fullscreen,
     bool Paused, bool Ended, bool MediaReady, double Position, bool Restarted,
     string Page = "unknown", bool Player = false, bool Hidden = false, bool FullscreenEnabled = false,
-    string FullscreenFailure = "none", bool Focused = false);
+    string FullscreenFailure = "none", bool Focused = false, bool FullscreenAttempted = false);
+
+internal enum YouTubeFullscreenGesture { PlayerShortcut, FullscreenButton }
 
 // An HTML element existing on the watch page is insufficient: wait for the requested
 // non-advertisement video to advance in fullscreen, and detect a later stall or stop.
@@ -25,7 +27,10 @@ internal sealed class YouTubeWatchPlayback
     private double? _previous;
     private double? _lastVideoPosition;
     private TimeSpan _lastProgress;
-    private bool _videoAdvanced;
+    private bool _videoAdvanced, _videoAdvancing;
+    private TimeSpan? _fullscreenWaitingSince;
+    private TimeSpan _lastFullscreenGesture;
+    private int _fullscreenGestures;
     internal bool Ready { get; private set; }
     internal bool Ended { get; private set; }
 
@@ -60,6 +65,7 @@ internal sealed class YouTubeWatchPlayback
 
     internal void Observe(YouTubeWatchSample sample, TimeSpan elapsed, bool paused, bool loop)
     {
+        _videoAdvancing = false;
         if (sample.Page is "consent" or "signin") throw new YouTubeWatchException(NotReadyReason(sample));
         if (sample.Error) throw new YouTubeWatchException("YouTube watch playback is unavailable.");
         if (Ready && (!sample.Target || sample.Advertisement || (!paused && !sample.Fullscreen)))
@@ -79,7 +85,8 @@ internal sealed class YouTubeWatchPlayback
         }
         if (sample.Target && sample.Video && sample.MediaReady && !sample.Advertisement && !sample.Paused && double.IsFinite(sample.Position))
         {
-            if (_lastVideoPosition is { } videoPosition && sample.Position > videoPosition + 0.02) _videoAdvanced = true;
+            if (_lastVideoPosition is { } videoPosition && sample.Position > videoPosition + 0.02)
+                _videoAdvanced = _videoAdvancing = true;
             _lastVideoPosition = sample.Position;
         }
         else _lastVideoPosition = null;
@@ -96,6 +103,22 @@ internal sealed class YouTubeWatchPlayback
         else _previous = null;
         if (Ready && elapsed - _lastProgress >= TimeSpan.FromSeconds(8))
             throw new YouTubeWatchException("YouTube watch playback stopped progressing.");
+    }
+
+    // The normal DOM fullscreen request may be denied by the browser's activation
+    // policy. Try the official player's controls using trusted local CDP key events.
+    // Never send a toggle after confirmation or while unrelated media is displayed.
+    internal YouTubeFullscreenGesture? NextFullscreenGesture(YouTubeWatchSample sample, TimeSpan elapsed, bool paused)
+    {
+        if (Ready || paused || !sample.Target || sample.Page != "watch" || sample.Error || sample.Advertisement ||
+            !sample.Video || !sample.MediaReady || sample.Paused || sample.Ended || sample.Fullscreen || !sample.FullscreenAttempted)
+            return null;
+        _fullscreenWaitingSince ??= elapsed;
+        if (!_videoAdvancing || _fullscreenGestures >= 2) return null;
+        if (_fullscreenGestures == 0 && sample.FullscreenFailure == "none" && elapsed - _fullscreenWaitingSince.Value < TimeSpan.FromSeconds(1)) return null;
+        if (_fullscreenGestures > 0 && elapsed - _lastFullscreenGesture < TimeSpan.FromSeconds(2)) return null;
+        _lastFullscreenGesture = elapsed;
+        return _fullscreenGestures++ == 0 ? YouTubeFullscreenGesture.PlayerShortcut : YouTubeFullscreenGesture.FullscreenButton;
     }
 }
 
@@ -244,6 +267,8 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
                     if (sample.Target && sample.Video && !sample.Advertisement && double.IsFinite(sample.Position))
                         Interlocked.Exchange(ref _position, sample.Position);
                     playback.Observe(sample, watch.Elapsed, paused, settings.Loop);
+                    if (playback.NextFullscreenGesture(sample, watch.Elapsed, paused) is { } gesture)
+                        await SendFullscreenGestureAsync(control, videoId, gesture, phaseToken);
                     if (playback.Ended) { _status = "Ended"; return; }
                     if (playback.Ready)
                     {
@@ -276,7 +301,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
         (()=>{
             const sample={target:false,player:false,video:false,advertisement:false,error:false,fullscreen:false,
                 paused:true,ended:false,mediaReady:false,position:0,restarted:false,page:'other',hidden:document.hidden,
-                fullscreenEnabled:document.fullscreenEnabled,fullscreenFailure:'none',focused:document.hasFocus()};
+                fullscreenEnabled:document.fullscreenEnabled,fullscreenFailure:'none',focused:document.hasFocus(),fullscreenAttempted:false};
             if(location.href==='about:blank')sample.page='blank';
             else if(location.hostname==='consent.youtube.com'||location.hostname==='consent.google.com')sample.page='consent';
             else if(location.hostname==='accounts.google.com')sample.page='signin';
@@ -294,7 +319,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
             if(sample.error&&(/sign\s*in|sign-in/i.test(player?.querySelector('.ytp-error')?.textContent||'')||
                 /sign\s*in|sign-in/i.test(document.querySelector('ytd-playability-error-supported-renderers #reason')?.textContent||'')))
                 sample.page='signin';
-            if(!player||sample.error)return sample;
+            if(!player||sample.error||sample.page==='consent')return sample;
             const video=player.querySelector('video.html5-main-video')||player.querySelector('video');
             if(!video)return sample;
             sample.video=true;
@@ -307,16 +332,54 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
             sample.mediaReady=video.readyState>=2&&video.videoWidth>0&&video.videoHeight>0;
             const failure=globalThis.__saftWatchFullscreenFailure;
             if(['NotAllowedError','TypeError','SecurityError','AbortError','other'].includes(failure))sample.fullscreenFailure=failure;
-            if(!sample.fullscreen&&!sample.advertisement&&!video.paused&&sample.mediaReady&&player.requestFullscreen)
-                player.requestFullscreen().then(()=>{globalThis.__saftWatchFullscreenFailure='none';},error=>{
+            sample.fullscreenAttempted=!!globalThis.__saftWatchFullscreenAttempted;
+            if(!sample.fullscreenAttempted&&!sample.fullscreen&&!sample.advertisement&&!video.paused&&sample.mediaReady&&sample.page==='watch'){
+                sample.fullscreenAttempted=globalThis.__saftWatchFullscreenAttempted=true;
+                if(player.requestFullscreen)player.requestFullscreen().then(()=>{globalThis.__saftWatchFullscreenFailure='none';},error=>{
                     globalThis.__saftWatchFullscreenFailure=['NotAllowedError','TypeError','SecurityError','AbortError'].includes(error?.name)?error.name:'other';
                 });
+            }
             sample.error=!!video.error;
             sample.paused=video.paused;sample.ended=video.ended;
             sample.position=Number.isFinite(video.currentTime)?video.currentTime:0;
             return sample;
         })()
         """;
+
+    private static async Task SendFullscreenGestureAsync(BackgroundBrowserControl control, string videoId,
+        YouTubeFullscreenGesture gesture, CancellationToken token)
+    {
+        // Focus only a DOM element in the owned page. Never focus the physical desktop
+        // window, use global input, or act on sign-in/consent or other video pages.
+        var expression = $$"""
+            (()=>{
+                if(location.origin!=='https://www.youtube.com'||location.pathname!=='/watch'||
+                    new URLSearchParams(location.search).get('v')!=={{JsonSerializer.Serialize(videoId)}}||document.fullscreenElement)return false;
+                const player=document.getElementById('movie_player');
+                const video=player?.querySelector('video.html5-main-video')||player?.querySelector('video');
+                const visible=e=>e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).opacity!=='0';
+                if(!video||video.paused||video.ended||video.error||video.readyState<2||
+                    player.classList.contains('ad-showing')||player.classList.contains('ad-interrupting')||
+                    visible(player.querySelector('.ytp-error'))||visible(document.querySelector('ytd-consent-bump-v2-lightbox'))||
+                    visible(document.querySelector('ytd-playability-error-supported-renderers #reason')))return false;
+                const target={{(gesture == YouTubeFullscreenGesture.PlayerShortcut ? "player" : "player.querySelector('button.ytp-fullscreen-button')")}};
+                if(!target)return false;
+                target.focus({preventScroll:true});return document.activeElement===target;
+            })()
+            """;
+        try
+        {
+            using var result = await control.CallAsync("Runtime.evaluate", new { expression, returnByValue = true }, token);
+            if (!result.RootElement.GetProperty("result").TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.True) return;
+            var shortcut = gesture == YouTubeFullscreenGesture.PlayerShortcut;
+            var key = shortcut ? "f" : "Enter";
+            var code = shortcut ? "KeyF" : "Enter";
+            var virtualKey = shortcut ? 70 : 13;
+            await control.ExecuteAsync("Input.dispatchKeyEvent", new { type = "keyDown", key, code, windowsVirtualKeyCode = virtualKey, nativeVirtualKeyCode = virtualKey }, token);
+            await control.ExecuteAsync("Input.dispatchKeyEvent", new { type = "keyUp", key, code, windowsVirtualKeyCode = virtualKey, nativeVirtualKeyCode = virtualKey }, token);
+        }
+        catch (InvalidOperationException) { } // Continue polling; the other bounded attempt or final diagnostic can recover.
+    }
 
     public async ValueTask DisposeAsync()
     {
