@@ -91,6 +91,13 @@ internal static class SpotifyChecks
                 "user-read-playback-state user-modify-playback-state"), default);
             var handler = new Handler(); using var http = new HttpClient(handler);
             var client = new SpotifyPlaybackClient(http, store);
+            handler.Replies.Enqueue(request =>
+            {
+                Check(request.Method == HttpMethod.Get && request.RequestUri!.PathAndQuery == "/v1/me/player/queue",
+                    "Live inspects Spotify's native queue with a read-only request.");
+                return Json("""{"currently_playing":{"name":"Current"},"queue":[{"name":"Next"},{"name":"Later"}]}""");
+            });
+            Check(await client.LiveNativeQueueCountAsync(default) == 2, "Only upcoming Spotify entries count toward a native-queue warning.");
             handler.Replies.Enqueue(_ => Json("""{"devices":[{"id":"beta","name":"BETA","type":"Computer","is_active":true,"is_restricted":false}]}"""));
             handler.Replies.Enqueue(_ => Json(Player(unrelated, "GBABC9700002", playing: false)));
             handler.Replies.Enqueue(request =>

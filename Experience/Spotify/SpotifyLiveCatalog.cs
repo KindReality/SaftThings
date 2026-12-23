@@ -60,6 +60,14 @@ internal sealed partial class SpotifyPlaybackClient
         return ParseLiveTrack(result.RootElement) ?? throw new InvalidOperationException("Track is unavailable.");
     }
 
+    internal async Task<int> LiveNativeQueueCountAsync(CancellationToken token)
+    {
+        using var result = await ReadLiveDocumentAsync("/me/player/queue", token);
+        if (!result.RootElement.TryGetProperty("queue", out var queue) || queue.ValueKind != JsonValueKind.Array)
+            throw new InvalidOperationException("Spotify did not return its upcoming queue.");
+        return queue.GetArrayLength();
+    }
+
     internal async Task<LiveTrack> RandomLiveTrackAsync(string playlist, CancellationToken token, int? selectionIndex = null)
     {
         var playlistId = playlist;
