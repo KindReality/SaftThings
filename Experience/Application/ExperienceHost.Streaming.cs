@@ -59,6 +59,7 @@ internal sealed partial class ExperienceHost
 
     private void ReportSpotifyAmbientFailure(ExperienceRequest request, Exception error)
     {
+        ReportLiveVideoFailure(request, error);
         if (request.RequestId != _spotifyAmbientRequestId) return;
         var message = error.Message is "YouTube error 101" or "YouTube error 150"
             ? "This video does not allow embedded playback. Choose another Ambient Video."

@@ -9,35 +9,80 @@ using PhotoBooth.Networking;
 
 namespace Experience;
 
+// Only fixed, locally classified messages are used for Live status. Never include
+// arbitrary page URLs, titles, or text from the provider in these errors.
+internal sealed class YouTubeWatchException(string message) : InvalidOperationException(message) { }
+
 internal sealed record YouTubeWatchSample(bool Target, bool Video, bool Advertisement, bool Error, bool Fullscreen,
-    bool Paused, bool Ended, bool MediaReady, double Position, bool Restarted);
+    bool Paused, bool Ended, bool MediaReady, double Position, bool Restarted,
+    string Page = "unknown", bool Player = false, bool Hidden = false, bool FullscreenEnabled = false,
+    string FullscreenFailure = "none", bool Focused = false);
 
 // An HTML element existing on the watch page is insufficient: wait for the requested
 // non-advertisement video to advance in fullscreen, and detect a later stall or stop.
 internal sealed class YouTubeWatchPlayback
 {
     private double? _previous;
+    private double? _lastVideoPosition;
     private TimeSpan _lastProgress;
+    private bool _videoAdvanced;
     internal bool Ready { get; private set; }
     internal bool Ended { get; private set; }
 
+    internal string NotReadyReason(YouTubeWatchSample? sample)
+    {
+        if (sample is null) return "Watch page playback could not be inspected.";
+        if (sample.Page == "consent") return "YouTube requires cookie consent in the dedicated watch profile.";
+        if (sample.Page == "signin") return "YouTube requires sign-in in the dedicated watch profile.";
+        if (!sample.Target) return sample.Page switch
+        {
+            "blank" => "The YouTube watch page did not finish navigating.",
+            "watch" => "YouTube navigated away from the requested video.",
+            _ => "The browser did not reach the requested YouTube watch page."
+        };
+        if (!sample.Player) return "YouTube watch page did not initialize its player.";
+        if (sample.Advertisement) return "YouTube was still showing an advertisement.";
+        if (!sample.Video || !sample.MediaReady) return "YouTube did not load a playable video stream.";
+        if (sample.Paused) return "YouTube video remained paused.";
+        if (!sample.Fullscreen && !sample.FullscreenEnabled) return "The watch page does not permit fullscreen playback.";
+        if (!sample.Fullscreen && sample.FullscreenFailure != "none") return sample.FullscreenFailure switch
+        {
+            "NotAllowedError" or "SecurityError" => "YouTube fullscreen request was denied authorization.",
+            "TypeError" or "AbortError" => "The browser rejected the YouTube fullscreen request.",
+            _ => "YouTube fullscreen could not be established."
+        };
+        if (sample.Hidden) return "The staged watch page became hidden before playback confirmation.";
+        if (!sample.Fullscreen && _videoAdvanced) return "YouTube video advanced but fullscreen was not confirmed.";
+        if (!sample.Fullscreen && !sample.Focused) return "The watch page did not gain active focus for fullscreen.";
+        if (!sample.Fullscreen) return "YouTube fullscreen and video progress were not confirmed.";
+        return "YouTube fullscreen opened but video playback did not advance.";
+    }
+
     internal void Observe(YouTubeWatchSample sample, TimeSpan elapsed, bool paused, bool loop)
     {
-        if (sample.Error) throw new InvalidOperationException("YouTube watch playback is unavailable.");
+        if (sample.Page is "consent" or "signin") throw new YouTubeWatchException(NotReadyReason(sample));
+        if (sample.Error) throw new YouTubeWatchException("YouTube watch playback is unavailable.");
         if (Ready && (!sample.Target || sample.Advertisement || (!paused && !sample.Fullscreen)))
-            throw new InvalidOperationException("YouTube left the requested fullscreen video.");
+            throw new YouTubeWatchException("YouTube left the requested fullscreen video.");
         if (sample.Target && sample.Video && !sample.Advertisement && sample.Ended && !loop)
         {
-            if (!Ready) throw new InvalidOperationException("YouTube video ended before playback was confirmed.");
+            if (!Ready) throw new YouTubeWatchException("YouTube video ended before playback was confirmed.");
             Ended = true;
             return;
         }
         if (paused || sample.Restarted)
         {
             _previous = null;
+            _lastVideoPosition = null;
             _lastProgress = elapsed;
             return;
         }
+        if (sample.Target && sample.Video && sample.MediaReady && !sample.Advertisement && !sample.Paused && double.IsFinite(sample.Position))
+        {
+            if (_lastVideoPosition is { } videoPosition && sample.Position > videoPosition + 0.02) _videoAdvanced = true;
+            _lastVideoPosition = sample.Position;
+        }
+        else _lastVideoPosition = null;
         if (sample.Target && sample.Video && sample.MediaReady && !sample.Advertisement && sample.Fullscreen && !sample.Paused &&
             double.IsFinite(sample.Position) && sample.Position >= 0)
         {
@@ -50,7 +95,7 @@ internal sealed class YouTubeWatchPlayback
         }
         else _previous = null;
         if (Ready && elapsed - _lastProgress >= TimeSpan.FromSeconds(8))
-            throw new TimeoutException("YouTube watch playback stopped progressing.");
+            throw new YouTubeWatchException("YouTube watch playback stopped progressing.");
     }
 }
 
@@ -68,6 +113,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
     private volatile Settings _settings;
     private volatile string _status = "Waiting for YouTube watch page";
     private volatile bool _ready, _failed, _standby, _disposed;
+    private volatile YouTubeWatchException? _failure;
     private bool _revealed;
     private Placement? _placement;
     private double _position = double.NaN;
@@ -75,6 +121,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
 
     public string Status => _status;
     public bool HasExited => _disposed || _failed || _browser.HasExited;
+    public Exception? Failure => _failure;
     public double? PositionSeconds
     {
         get { var position = Volatile.Read(ref _position); return double.IsFinite(position) ? position : null; }
@@ -92,7 +139,10 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
         _browser = new(options.ExecutablePath, profile, "about:blank", BackgroundBrowserControl.RemoveStalePort,
             ["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "--mute-audio",
              "--disable-renderer-backgrounding", "--disable-background-timer-throttling"], startParked: true);
-        _worker = Task.Run(() => MonitorAsync(profile, video.Id, options.ReadyTimeoutSeconds, _stop.Token));
+        // The manager also has its own readiness timeout. Complete our diagnostic
+        // first, leaving time for the manager to report the classified failure.
+        var readySeconds = Math.Max(0.25, Math.Min(30, options.ReadyTimeoutSeconds) - 1);
+        _worker = Task.Run(() => MonitorAsync(profile, video.Id, readySeconds, _stop.Token));
     }
 
     public Task WaitPlayingAsync(CancellationToken cancellation) => _playing.Task.WaitAsync(cancellation);
@@ -122,12 +172,11 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
         }
     }
 
-    private void ParkBeforeReveal(bool positionWindow = false)
+    private bool ParkBeforeReveal(bool positionWindow = false)
     {
         lock (_visibility)
         {
-            if (!_revealed && !_disposed && !_standby)
-                _browser.Park(positionWindow ? _placement?.Bounds : null);
+            return _revealed || !_disposed && !_standby && _browser.Park(positionWindow ? _placement?.Bounds : null);
         }
     }
 
@@ -136,28 +185,38 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
         var watch = Stopwatch.StartNew();
         var deadline = DateTimeOffset.UtcNow.AddSeconds(readySeconds);
         var playback = new YouTubeWatchPlayback();
+        using var readiness = CancellationTokenSource.CreateLinkedTokenSource(token);
+        readiness.CancelAfter(TimeSpan.FromSeconds(readySeconds));
+        var startupToken = readiness.Token;
+        YouTubeWatchSample? lastSample = null;
+        var phase = "window";
         try
         {
-            while (!_browser.HasWindow)
+            while (!_browser.HasWindow || !ParkBeforeReveal(positionWindow: true))
             {
-                token.ThrowIfCancellationRequested();
+                startupToken.ThrowIfCancellationRequested();
                 if (HasExited || watch.Elapsed.TotalSeconds >= readySeconds)
-                    throw new TimeoutException("The owned YouTube watch window did not appear.");
-                await Task.Delay(75, token);
+                    throw new YouTubeWatchException("The owned YouTube watch window did not restore.");
+                await Task.Delay(75, startupToken);
             }
-            ParkBeforeReveal(positionWindow: true);
-            using var control = await BackgroundBrowserControl.ConnectAsync(profile, _browser, deadline, token);
+            phase = "control";
+            using var control = await BackgroundBrowserControl.ConnectAsync(profile, _browser, deadline, startupToken);
+            try { await control.ExecuteAsync("Emulation.setFocusEmulationEnabled", new { enabled = true }, startupToken); }
+            catch (InvalidOperationException) { } // Some browser versions do not implement focus emulation.
+            phase = "navigation";
             using (var navigation = await control.CallAsync("Page.navigate",
-                new { url = "https://www.youtube.com/watch?v=" + videoId + "&autoplay=1" }, token))
+                new { url = "https://www.youtube.com/watch?v=" + videoId + "&autoplay=1" }, startupToken))
                 if (navigation.RootElement.TryGetProperty("errorText", out _))
-                    throw new InvalidOperationException("The YouTube watch page could not be opened.");
+                    throw new YouTubeWatchException("The YouTube watch page could not be opened.");
+            phase = "playback";
             long restart = 0;
             while (true)
             {
-                token.ThrowIfCancellationRequested();
-                if (_browser.HasExited || _browser.IsHung) throw new IOException("The owned YouTube watch browser exited or stopped responding.");
+                var phaseToken = playback.Ready ? token : startupToken;
+                phaseToken.ThrowIfCancellationRequested();
+                if (_browser.HasExited || _browser.IsHung) throw new YouTubeWatchException("The owned YouTube watch browser exited or stopped responding.");
                 if (!playback.Ready && watch.Elapsed.TotalSeconds >= readySeconds)
-                    throw new TimeoutException("YouTube watch playback did not become ready in fullscreen.");
+                    throw new YouTubeWatchException(playback.NotReadyReason(lastSample));
                 var settings = _settings;
                 bool paused = settings.Paused || _standby;
                 YouTubeWatchSample? sample;
@@ -168,7 +227,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
                         expression = WatchExpression(videoId, paused, settings.Loop, settings.Restart != restart),
                         returnByValue = true,
                         userGesture = true
-                    }, token);
+                    }, phaseToken);
                     sample = result.RootElement.TryGetProperty("exceptionDetails", out _) ||
                         !result.RootElement.GetProperty("result").TryGetProperty("value", out var value)
                         ? null : value.Deserialize<YouTubeWatchSample>(SampleJson);
@@ -180,6 +239,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
                 ParkBeforeReveal();
                 if (sample is not null)
                 {
+                    lastSample = sample;
                     if (sample.Restarted) restart = settings.Restart;
                     if (sample.Target && sample.Video && !sample.Advertisement && double.IsFinite(sample.Position))
                         Interlocked.Exchange(ref _position, sample.Position);
@@ -192,31 +252,48 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
                         _playing.TrySetResult();
                     }
                 }
-                else if (playback.Ready) throw new InvalidOperationException("YouTube watch playback could no longer be verified.");
-                await Task.Delay(250, token);
+                else if (playback.Ready) throw new YouTubeWatchException("YouTube watch playback could no longer be verified.");
+                await Task.Delay(250, playback.Ready ? token : startupToken);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { _playing.TrySetCanceled(token); }
         catch (Exception error)
         {
-            _status = "Failed: " + error.Message[..Math.Min(error.Message.Length, 150)];
+            _failure = error as YouTubeWatchException ?? new YouTubeWatchException(phase switch
+            {
+                "window" => "The owned YouTube watch window did not restore.",
+                "control" => "The private YouTube browser control channel did not become ready.",
+                "navigation" => "The YouTube watch page could not be opened.",
+                _ => playback.Ready ? "YouTube watch playback could no longer be verified." : playback.NotReadyReason(lastSample)
+            });
+            _status = "Failed: " + _failure.Message;
             _failed = true;
-            _playing.TrySetException(error);
+            _playing.TrySetException(_failure);
         }
     }
 
     private static string WatchExpression(string videoId, bool paused, bool loop, bool restart) => $$"""
         (()=>{
-            const sample={target:false,video:false,advertisement:false,error:false,fullscreen:false,
-                paused:true,ended:false,mediaReady:false,position:0,restarted:false};
+            const sample={target:false,player:false,video:false,advertisement:false,error:false,fullscreen:false,
+                paused:true,ended:false,mediaReady:false,position:0,restarted:false,page:'other',hidden:document.hidden,
+                fullscreenEnabled:document.fullscreenEnabled,fullscreenFailure:'none',focused:document.hasFocus()};
+            if(location.href==='about:blank')sample.page='blank';
+            else if(location.hostname==='consent.youtube.com'||location.hostname==='consent.google.com')sample.page='consent';
+            else if(location.hostname==='accounts.google.com')sample.page='signin';
+            else if(location.origin==='https://www.youtube.com'&&location.pathname==='/watch')sample.page='watch';
             // Never control unrelated pages, including consent or sign-in pages.
             sample.target=location.origin==='https://www.youtube.com' && location.pathname==='/watch' &&
                 new URLSearchParams(location.search).get('v')==={{JsonSerializer.Serialize(videoId)}};
             if(!sample.target)return sample;
             const player=document.getElementById('movie_player');
-            const visible=e=>e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
+            const visible=e=>e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).opacity!=='0';
+            if(visible(document.querySelector('ytd-consent-bump-v2-lightbox')))sample.page='consent';
+            sample.player=!!player;
             sample.error=!!(visible(player?.querySelector('.ytp-error')) ||
                 visible(document.querySelector('ytd-playability-error-supported-renderers #reason')));
+            if(sample.error&&(/sign\s*in|sign-in/i.test(player?.querySelector('.ytp-error')?.textContent||'')||
+                /sign\s*in|sign-in/i.test(document.querySelector('ytd-playability-error-supported-renderers #reason')?.textContent||'')))
+                sample.page='signin';
             if(!player||sample.error)return sample;
             const video=player.querySelector('video.html5-main-video')||player.querySelector('video');
             if(!video)return sample;
@@ -228,8 +305,12 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
             else if(video.paused&&!video.ended){video.play().catch(()=>{});}
             sample.fullscreen=document.fullscreenElement===player||player.contains(document.fullscreenElement);
             sample.mediaReady=video.readyState>=2&&video.videoWidth>0&&video.videoHeight>0;
+            const failure=globalThis.__saftWatchFullscreenFailure;
+            if(['NotAllowedError','TypeError','SecurityError','AbortError','other'].includes(failure))sample.fullscreenFailure=failure;
             if(!sample.fullscreen&&!sample.advertisement&&!video.paused&&sample.mediaReady&&player.requestFullscreen)
-                player.requestFullscreen().catch(()=>{});
+                player.requestFullscreen().then(()=>{globalThis.__saftWatchFullscreenFailure='none';},error=>{
+                    globalThis.__saftWatchFullscreenFailure=['NotAllowedError','TypeError','SecurityError','AbortError'].includes(error?.name)?error.name:'other';
+                });
             sample.error=!!video.error;
             sample.paused=video.paused;sample.ended=video.ended;
             sample.position=Number.isFinite(video.currentTime)?video.currentTime:0;

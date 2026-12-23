@@ -13,7 +13,7 @@ internal sealed partial class ExperienceHost
     private readonly SemaphoreSlim _liveGate = new(1);
     private readonly YouTubeMusicLookup _liveVideos = new();
     private string? _liveItemId, _liveDisplay, _liveVideoRequest, _liveProvider, _liveDeviceId;
-    private string? _liveVideoAttempt;
+    private string? _liveVideoAttempt, _liveVideoFailure;
     private string? _liveConfirmedTrackId;
     private bool _liveVideoVisible, _liveSpotifyWindowFallback;
     private LiveTrack? _liveTrack;
@@ -248,6 +248,7 @@ internal sealed partial class ExperienceHost
         try
         {
             _liveVideoAttempt = parts[1];
+            _liveVideoFailure = null;
             _liveProvider = "youtube";
             _livePhase = "starting";
             var requestId = _liveVideoRequest = Guid.NewGuid().ToString("N");
@@ -267,6 +268,7 @@ internal sealed partial class ExperienceHost
             catch (TimeoutException) { ready = false; }
             if (!ready)
             {
+                _liveVideoFailure ??= "YouTube watch playback was not confirmed.";
                 // A timeout or a rejected slot also needs to recover the existing
                 // visualization. Never release a newer request on this display.
                 await SetLiveVideoVisibilityAsync(request, display, false, token);
@@ -300,6 +302,7 @@ internal sealed partial class ExperienceHost
                 if (_displays.Select(retained) is { } window) await ClearLiveFadeAsync(window, retained, token);
                 _liveItemId = itemId;
                 _liveVideoAttempt = null;
+                _liveVideoFailure = null;
                 LiveSpotifyFallback();
                 return;
             }
@@ -414,6 +417,8 @@ internal sealed partial class ExperienceHost
             _liveItemId = itemId;
             _liveDisplay = display;
             _liveProvider = provider;
+            _liveVideoAttempt = null;
+            _liveVideoFailure = null;
             _livePhase = "starting";
             _livePosition = 0;
             if (_spotifySessionDisplay is { } spotifyDisplay) await StopSpotifyAmbientAsync(spotifyDisplay, token);
@@ -447,7 +452,8 @@ internal sealed partial class ExperienceHost
             _livePhase = !spotifyRunning ? "idle" : spotifyViewReady ? "ready" : "recovering";
         return new { itemId = _liveItemId, provider = _liveProvider, phase = _livePhase, positionSeconds = _livePosition,
             host = _options.EffectiveDeviceName, spotifyRunning, videoVisible = _liveVideoVisible,
-            spotifyViewReady, visualMode = _liveVideoVisible ? "youtube" : _spotifyInFront ? "spotify" : "gforce" };
+            spotifyViewReady, visualMode = _liveVideoVisible ? "youtube" : _spotifyInFront ? "spotify" : "gforce",
+            videoAttempt = _liveVideoAttempt, videoFailure = _liveVideoFailure };
     }
 
     private async Task StopLivePresentationAsync(CancellationToken token)
@@ -457,6 +463,7 @@ internal sealed partial class ExperienceHost
         var request = _liveVideoRequest;
         _liveVideoRequest = null;
         _liveVideoAttempt = null;
+        _liveVideoFailure = null;
         _liveVideoVisible = false;
         _liveVideoReady?.TrySetResult(false);
         _liveItemId = _liveProvider = _liveDisplay = null;
@@ -501,5 +508,16 @@ internal sealed partial class ExperienceHost
             LiveSpotifyFallback();
             _liveVideoReady?.TrySetResult(false);
         }
+    }
+
+    private void ReportLiveVideoFailure(ExperienceRequest request, Exception error)
+    {
+        if (_liveVideoRequest is null || request.RequestId != _liveVideoRequest) return;
+        _liveVideoFailure = error switch
+        {
+            YouTubeWatchException watch => watch.Message,
+            TimeoutException => "YouTube watch playback timed out.",
+            _ => "The YouTube watch player failed."
+        };
     }
 }

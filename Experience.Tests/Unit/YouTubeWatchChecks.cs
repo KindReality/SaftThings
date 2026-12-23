@@ -2,7 +2,8 @@ using Experience;
 
 internal static class YouTubeWatchChecks
 {
-    private static readonly YouTubeWatchSample Playing = new(true, true, false, false, true, false, false, true, 1, false);
+    private static readonly YouTubeWatchSample Playing = new(true, true, false, false, true, false, false, true, 1, false,
+        Page: "watch", Player: true, FullscreenEnabled: true, Focused: true);
 
     internal static void Run()
     {
@@ -36,6 +37,19 @@ internal static class YouTubeWatchChecks
             "Watch playback errors must fail before revealing the video.");
         Reject(() => new YouTubeWatchPlayback().Observe(Playing with { Ended = true }, TimeSpan.Zero, false, false),
             "A video ending before confirmation is a failed attempt.");
+        var diagnostic = new YouTubeWatchPlayback();
+        Check(diagnostic.NotReadyReason(Playing with { Target = false, Page = "consent" }).Contains("cookie consent"), "Consent is actionable.");
+        Check(diagnostic.NotReadyReason(Playing with { Target = false, Page = "signin" }).Contains("sign-in"), "Sign-in is actionable.");
+        Check(diagnostic.NotReadyReason(Playing with { Player = false }).Contains("initialize its player"), "Missing player is actionable.");
+        Check(diagnostic.NotReadyReason(Playing with { Advertisement = true }).Contains("advertisement"), "Advertisement is actionable.");
+        Check(diagnostic.NotReadyReason(Playing with { Fullscreen = false, FullscreenFailure = "NotAllowedError" }).Contains("authorization"),
+            "Rejected fullscreen authorization is actionable.");
+        Check(!diagnostic.NotReadyReason(Playing with { Fullscreen = false, FullscreenFailure = "unsafe arbitrary text" }).Contains("unsafe"),
+            "Provider text is excluded from diagnostics.");
+        diagnostic.Observe(Playing with { Fullscreen = false }, TimeSpan.Zero, false, false);
+        diagnostic.Observe(Playing with { Fullscreen = false, Position = 2 }, TimeSpan.FromSeconds(1), false, false);
+        Check(diagnostic.NotReadyReason(Playing with { Fullscreen = false }).Contains("advanced but fullscreen"), "Progress and fullscreen are distinguished.");
+        Check(diagnostic.NotReadyReason(Playing with { Hidden = true }).Contains("hidden"), "Hidden staging is actionable.");
         Console.WriteLine("PASS: YouTube watch fullscreen readiness, actual progress, pause, completion and failure detection.");
     }
 

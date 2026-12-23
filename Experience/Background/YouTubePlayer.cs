@@ -13,6 +13,7 @@ internal interface IYouTubePlayer : IAsyncDisposable
     string Status { get; }
     bool HasExited { get; }
     double? PositionSeconds => null;
+    Exception? Failure => null;
     Task WaitPlayingAsync(CancellationToken cancellation);
     void Place(Rectangle bounds, nint experience);
     void Update(bool loop, bool mute, double volume);

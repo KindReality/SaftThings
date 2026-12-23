@@ -271,7 +271,7 @@ internal sealed class YouTubeManager(
                 (player.HasExited || player.Status.StartsWith("YouTube error", StringComparison.Ordinal) ||
                     player.Status.StartsWith("Failed", StringComparison.Ordinal) || player.Status == "Ended" && !request.Loop))
             {
-                var error = player.Status == "Ended" ? null : new InvalidOperationException(player.Status);
+                var error = player.Status == "Ended" ? null : player.Failure ?? new InvalidOperationException(player.Status);
                 BeginChange(slot, request with { Command = "stop", Loop = false, PlaybackRequestId = request.RequestId }, error);
             }
         }

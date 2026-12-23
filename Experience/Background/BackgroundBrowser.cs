@@ -67,18 +67,27 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
         _standby = standby;
         var window = Window(); if (window != 0 && standby) ShowWindowAsync(window, 6);
     }
-    internal void Park(Rectangle? bounds = null)
+    internal bool Park(Rectangle? bounds = null)
     {
         var window = Window();
-        if (window == 0) return;
-        // A cloaked window remains composed for fullscreen/media readiness tests.
-        // Keep it behind all other windows as well, including when cloaking is unavailable.
-        var cloak = 1;
-        DwmSetWindowAttribute(window, 13, ref cloak, sizeof(int));
+        if (window == 0) return false;
+        // Keep the blank window covered while it restores. A permanently cloaked
+        // or minimized native window can leave Chromium's document hidden and
+        // prevent media/fullscreen readiness, even when occlusion is disabled.
+        if (IsIconic(window))
+        {
+            var cloak = 1;
+            DwmSetWindowAttribute(window, 13, ref cloak, sizeof(int));
+            ShowWindowAsync(window, 4);
+            return false;
+        }
         if (bounds is { } placement)
             SetWindowPos(window, new nint(1), placement.X, placement.Y, placement.Width, placement.Height, 0x4010);
         else SetWindowPos(window, new nint(1), 0, 0, 0, 0, 0x4013);
-        if (IsIconic(window)) ShowWindowAsync(window, 4);
+        // Render behind the active Spotify visualization instead of staying cloaked.
+        var uncloak = 0;
+        DwmSetWindowAttribute(window, 13, ref uncloak, sizeof(int));
+        return true;
     }
     internal void Place(Rectangle bounds, nint experience)
     {
