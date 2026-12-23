@@ -12,6 +12,7 @@ internal interface IYouTubePlayer : IAsyncDisposable
 {
     string Status { get; }
     bool HasExited { get; }
+    double? PositionSeconds => null;
     Task WaitPlayingAsync(CancellationToken cancellation);
     void Place(Rectangle bounds, nint experience);
     void Update(bool loop, bool mute, double volume);
@@ -36,6 +37,7 @@ internal sealed class YouTubePlayer : IYouTubePlayer
     private bool _paused, _standby;
     private double _position;
     internal double PositionSeconds => Volatile.Read(ref _position);
+    double? IYouTubePlayer.PositionSeconds => PositionSeconds;
     internal int ProcessId => _browser.ProcessId;
     public string Status => _status;
     public bool HasExited => _disposed || _browser.HasExited;

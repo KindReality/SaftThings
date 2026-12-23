@@ -11,6 +11,7 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
     private readonly Process _process;
     private readonly BackgroundProcessJob _job;
     private readonly FileStream _profileLock;
+    private readonly bool _startParked;
     private bool _disposed, _standby;
     internal int ProcessId => _process.Id;
     internal bool HasExited => _disposed || _process.HasExited;
@@ -18,8 +19,10 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
     internal bool IsHung { get { var window = Window(); return window != 0 && IsHungAppWindow(window); } }
     internal BackgroundBrowser(string executable, string profile, string url, params string[] extraArguments)
         : this(executable, profile, url, null, extraArguments) { }
-    internal BackgroundBrowser(string executable, string profile, string url, Action<string>? prepareProfile, string[] extraArguments)
+    internal BackgroundBrowser(string executable, string profile, string url, Action<string>? prepareProfile, string[] extraArguments,
+        bool startParked = false)
     {
+        _startParked = startParked;
         Directory.CreateDirectory(profile);
         _profileLock = new(Path.Combine(profile, ".saft-player.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         try
@@ -28,8 +31,16 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
             _job = new();
             var start = new ProcessStartInfo(Executable(executable)) { UseShellExecute = false };
             foreach (var argument in new[] { "--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check", "--disable-background-mode", "--autoplay-policy=no-user-gesture-required",
-                "--disable-backgrounding-occluded-windows", "--disable-features=CalculateNativeWinOcclusion", "--start-fullscreen", "--app=" + url }.Concat(extraArguments))
+                "--disable-backgrounding-occluded-windows", "--disable-features=CalculateNativeWinOcclusion", "--app=" + url }.Concat(extraArguments))
                 start.ArgumentList.Add(argument);
+            if (startParked)
+            {
+                // Start only an empty page, then park the owned window before navigation.
+                start.WindowStyle = ProcessWindowStyle.Minimized;
+                start.ArgumentList.Add("--window-position=-32000,-32000");
+                start.ArgumentList.Add("--window-size=320,240");
+            }
+            else start.ArgumentList.Add("--start-fullscreen");
             _process = Process.Start(start) ?? throw new InvalidOperationException("The background browser did not start.");
             try { _job.Assign(_process); }
             catch { try { _process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } _process.Dispose(); throw; }
@@ -56,6 +67,19 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
         _standby = standby;
         var window = Window(); if (window != 0 && standby) ShowWindowAsync(window, 6);
     }
+    internal void Park(Rectangle? bounds = null)
+    {
+        var window = Window();
+        if (window == 0) return;
+        // A cloaked window remains composed for fullscreen/media readiness tests.
+        // Keep it behind all other windows as well, including when cloaking is unavailable.
+        var cloak = 1;
+        DwmSetWindowAttribute(window, 13, ref cloak, sizeof(int));
+        if (bounds is { } placement)
+            SetWindowPos(window, new nint(1), placement.X, placement.Y, placement.Width, placement.Height, 0x4010);
+        else SetWindowPos(window, new nint(1), 0, 0, 0, 0, 0x4013);
+        if (IsIconic(window)) ShowWindowAsync(window, 4);
+    }
     internal void Place(Rectangle bounds, nint experience)
     {
         if (_standby) return;
@@ -64,6 +88,11 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
         SetWindowLongPtr(window, -16, (nint)(style & ~(0x00C00000L | 0x00040000L | 0x00800000L)));
         ShowWindowAsync(window, 4);
         SetWindowPos(window, experience, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x4010);
+        if (_startParked)
+        {
+            var cloak = 0;
+            DwmSetWindowAttribute(window, 13, ref cloak, sizeof(int));
+        }
     }
     private nint Window()
     {
@@ -89,10 +118,12 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
     [DllImport("user32.dll")] private static extern bool EnumWindows(Callback callback, nint state);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint pid);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint window);
+    [DllImport("user32.dll")] private static extern bool IsIconic(nint window);
     [DllImport("user32.dll")] private static extern bool IsHungAppWindow(nint window);
     [DllImport("user32.dll")] private static extern nint GetWindowLongPtr(nint window, int index);
     [DllImport("user32.dll")] private static extern nint SetWindowLongPtr(nint window, int index, nint value);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] private static extern bool ShowWindowAsync(nint window, int command);
     [DllImport("user32.dll")] private static extern bool PostMessage(nint window, uint message, nint w, nint l);
+    [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
 }

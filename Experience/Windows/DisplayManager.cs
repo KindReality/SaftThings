@@ -30,6 +30,7 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
         _visualizations.SpotifyInFront = spotifyInFront;
         Refresh();
     }
+    internal bool SpotifyVisualizationReady(string display) => _visualizations.Ready(display);
     internal void YieldToExternalPlayer(string? display)
     {
         foreach (var (name, window) in _windows)

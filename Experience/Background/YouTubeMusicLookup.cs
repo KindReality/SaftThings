@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 
 namespace Experience;
 
-// Search only for an embeddable, official-style music video. The search quota is
+// Search for an official-style music video suitable for normal watch-page playback. The search quota is
 // consumed at playback time (not on every search keystroke), with a short cache.
 internal sealed class YouTubeMusicLookup
 {
@@ -17,7 +17,7 @@ internal sealed class YouTubeMusicLookup
         if (string.IsNullOrWhiteSpace(key)) return null;
         if (_cache.TryGetValue(track.Id, out var cached) && cached.Expires > DateTimeOffset.UtcNow) return cached.Video;
         var search = Uri.EscapeDataString(track.Title + " " + track.Artist + " official music video");
-        var url = "https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&videoEmbeddable=true&maxResults=5&q=" + search;
+        var url = "https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&maxResults=5&q=" + search;
         string? match = null;
         try
         {
@@ -52,7 +52,8 @@ internal sealed class YouTubeMusicLookup
         var owner = Normalize(channel);
         // A bare artist name or VEVO channel and an official video tag are
         // stronger signals than a cover, lyric video or fan upload.
-        var official = normalizedTitle.Contains("officialmusicvideo") || normalizedTitle.Contains("officialvideo");
+        var official = new[] { "officialmusicvideo", "officialvideo", "officialhdvideo", "official4kvideo" }
+            .Any(normalizedTitle.Contains);
         var artistChannel = owner == artist || owner == artist + "vevo" || owner == artist + "official" || owner == artist + "music";
         var unwanted = new[] { "lyricvideo", "karaoke", "coverversion", "liveperformance", "reactionvideo", "remix" };
         return official && artistChannel && !unwanted.Any(label => normalizedTitle.Contains(label) && !song.Contains(label));

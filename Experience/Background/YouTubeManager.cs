@@ -22,7 +22,8 @@ internal sealed class YouTubeManager(
     Action<ExperienceRequest, string, string> report,
     Action<ExperienceRequest, string, string, CommandPriority> rejected,
     Func<ExperienceRequest, YouTubeOptions, string, IYouTubePlayer>? createPlayer = null,
-    Action<ExperienceRequest, Exception>? playbackFailed = null) : IAsyncDisposable
+    Action<ExperienceRequest, Exception>? playbackFailed = null,
+    Func<ExperienceRequest, string, bool, CancellationToken, Task>? liveVideoVisibility = null) : IAsyncDisposable
 {
     private sealed class Slot(IBackgroundSurface surface)
     {
@@ -39,9 +40,11 @@ internal sealed class YouTubeManager(
     private readonly Dictionary<string, Slot> _slots = new(StringComparer.OrdinalIgnoreCase);
     private readonly AsyncTaskScope _tasks = new("YouTube backgrounds");
     private bool _stopping, _standby;
+    private static bool IsLive(ExperienceRequest request) => request.Source == "NexusLive";
     internal void Handle(IBackgroundSurface surface, ExperienceRequest request)
     {
         if (_stopping) return;
+        if (IsLive(request)) request = request with { Mute = true };
         if (!_slots.TryGetValue(surface.DisplayName, out var slot)) _slots.Add(surface.DisplayName, slot = new(surface));
         if (slot.Request is not null && slot.Priority > request.EffectivePriority)
         {
@@ -50,6 +53,11 @@ internal sealed class YouTubeManager(
             return;
         }
         if (request.PlaybackRequestId is { } expected && slot.Request?.RequestId != expected) return;
+        if (request.IsStop && slot.Request is { IsStop: false } liveRequest && IsLive(liveRequest))
+        {
+            BeginChange(slot, liveRequest with { Command = "stop", Loop = false, PlaybackRequestId = liveRequest.RequestId });
+            return;
+        }
         var action = request.Command?.ToLowerInvariant() ?? "play";
         if (action is "pause" or "resume" or "restart")
         {
@@ -76,7 +84,8 @@ internal sealed class YouTubeManager(
             report(request, surface.DisplayName, "youtube." + action + "Requested");
             return;
         }
-        if (!request.IsStop && slot.Request is { IsStop: false } current && YouTubeVideo.Parse(current.Value).Id == YouTubeVideo.Parse(request.Value).Id)
+        if (!request.IsStop && slot.Request is { IsStop: false } current && IsLive(current) == IsLive(request) &&
+            YouTubeVideo.Parse(current.Value).Id == YouTubeVideo.Parse(request.Value).Id)
         {
             var loop = current.Loop || request.Loop;
             slot.Request = current with { Loop = loop, Mute = request.Mute, Volume = request.Volume };
@@ -88,7 +97,7 @@ internal sealed class YouTubeManager(
         }
         BeginChange(slot, request);
     }
-    private void BeginChange(Slot slot, ExperienceRequest request)
+    private void BeginChange(Slot slot, ExperienceRequest request, Exception? playbackError = null)
     {
         slot.Change?.Cancel();
         slot.Change = CancellationTokenSource.CreateLinkedTokenSource(_tasks.Token);
@@ -96,46 +105,70 @@ internal sealed class YouTubeManager(
         slot.Request = request; slot.Priority = request.EffectivePriority;
         slot.Ready = false; slot.Paused = false;
         if (!request.IsStop) slot.LastPlay = request;
-        _tasks.Run(_ => ChangeAsync(slot, request, change), "Change YouTube background");
+        _tasks.Run(_ => ChangeAsync(slot, request, change, playbackError), "Change YouTube background");
     }
-    private async Task ChangeAsync(Slot slot, ExperienceRequest request, CancellationTokenSource change)
+    private async Task ChangeAsync(Slot slot, ExperienceRequest request, CancellationTokenSource change, Exception? playbackError)
     {
         var token = change.Token;
         var acquired = false;
+        var live = IsLive(request);
         try
         {
             await slot.Gate.WaitAsync(token); acquired = true;
             var settings = options();
             Telemetry.SetRequestContext(request.RequestId, request.LogContext());
-            Telemetry.Info("BackgroundSourceFadeOut", new { slot.Surface.DisplayName, request.Value, Seconds = settings.TransitionOutSeconds }, request.RequestId);
-            await slot.Surface.FadeAsync(true, settings.TransitionOutSeconds, token);
+            // The Spotify visualization remains visible while a Live watch page loads.
+            if (live) await slot.Surface.FadeAsync(false, 0, token);
+            else
+            {
+                Telemetry.Info("BackgroundSourceFadeOut", new { slot.Surface.DisplayName, request.Value, Seconds = settings.TransitionOutSeconds }, request.RequestId);
+                await slot.Surface.FadeAsync(true, settings.TransitionOutSeconds, token);
+                Telemetry.Info("BackgroundSourceCovered", new { slot.Surface.DisplayName }, request.RequestId);
+            }
             token.ThrowIfCancellationRequested();
-            Telemetry.Info("BackgroundSourceCovered", new { slot.Surface.DisplayName }, request.RequestId);
-            if (slot.Player is not null) { await slot.Player.DisposeAsync(); slot.Player = null; }
+            if (request.IsStop && live && liveVideoVisibility is not null)
+                await liveVideoVisibility(request, slot.Surface.DisplayName, false, token);
+            await DisposePlayerAsync(slot);
             slot.Ready = false;
             if (request.IsStop)
             {
-                await suppressVisualization(slot.Surface.DisplayName, false, token);
-                await slot.Surface.FadeAsync(false, settings.TransitionInSeconds, token);
+                if (!live) await RestoreBackgroundAsync(slot, request, token, settings.TransitionInSeconds);
                 token.ThrowIfCancellationRequested();
                 if (ReferenceEquals(slot.Change, change)) slot.Request = null;
-                report(request, slot.Surface.DisplayName, "youtube.stopped");
+                if (playbackError is not null) ReportFailure(request, slot, playbackError);
+                else report(request, slot.Surface.DisplayName, "youtube.stopped");
                 return;
             }
-            await prepareMask(slot.Surface.DisplayName, token);
-            await suppressVisualization(slot.Surface.DisplayName, true, token);
+            if (!live)
+            {
+                await prepareMask(slot.Surface.DisplayName, token);
+                await suppressVisualization(slot.Surface.DisplayName, true, token);
+            }
             token.ThrowIfCancellationRequested();
             Telemetry.Info("YouTubePlayerStarting", new { slot.Surface.DisplayName, request.Value }, request.RequestId);
-            slot.Player = (createPlayer ?? ((r, o, d) => new YouTubePlayer(r, o, d)))(request, settings.YouTube, slot.Surface.DisplayName);
-            slot.Player.Update(slot.Request!.Loop, slot.Request.Mute, slot.Request.VolumePercent);
+            slot.Player = createPlayer is not null ? createPlayer(request, settings.YouTube, slot.Surface.DisplayName) :
+                live ? new YouTubeWatchPlayer(request, settings.YouTube, slot.Surface.DisplayName) :
+                new YouTubePlayer(request, settings.YouTube, slot.Surface.DisplayName);
+            slot.Player.Update(slot.Request!.Loop, live || slot.Request.Mute, slot.Request.VolumePercent);
             slot.Player.SetPaused(slot.Paused);
-            slot.Player.SetStandby(_standby || !slot.Surface.Available);
+            slot.Player.SetStandby(_standby || !live && !slot.Surface.Available);
+            // The watch player remembers the display bounds here but keeps its
+            // own window parked until actual playback has been verified.
             slot.Player.Place(slot.Surface.Bounds, slot.Surface.Handle);
-            await slot.Player.WaitPlayingAsync(token).WaitAsync(TimeSpan.FromSeconds(settings.YouTube.ReadyTimeoutSeconds), token);
+            var readySeconds = live ? Math.Min(30, settings.YouTube.ReadyTimeoutSeconds) : settings.YouTube.ReadyTimeoutSeconds;
+            await slot.Player.WaitPlayingAsync(token).WaitAsync(TimeSpan.FromSeconds(readySeconds), token);
+            token.ThrowIfCancellationRequested();
+            if (live)
+            {
+                await prepareMask(slot.Surface.DisplayName, token);
+                slot.Player.Place(slot.Surface.Bounds, slot.Surface.Handle);
+                if (liveVideoVisibility is not null) await liveVideoVisibility(request, slot.Surface.DisplayName, true, token);
+                else await suppressVisualization(slot.Surface.DisplayName, true, token);
+            }
             token.ThrowIfCancellationRequested();
             slot.Player.SetPaused(slot.Paused);
             slot.Player.Place(slot.Surface.Bounds, slot.Surface.Handle);
-            await slot.Surface.FadeAsync(false, settings.TransitionInSeconds, token);
+            if (!live) await slot.Surface.FadeAsync(false, settings.TransitionInSeconds, token);
             token.ThrowIfCancellationRequested();
             slot.Ready = true;
             report(request, slot.Surface.DisplayName, "youtube.playing");
@@ -145,13 +178,22 @@ internal sealed class YouTubeManager(
         catch (Exception ex)
         {
             Telemetry.Error("YouTubePlaybackFailed", ex, new { slot.Surface.DisplayName, request.Value }, request.RequestId);
-            playbackFailed?.Invoke(request, ex);
-            report(request, slot.Surface.DisplayName, "youtube.failed");
-            // Keep the background black after an error. A later play, stop or
-            // explicit fade-in command can recover without flashing browser setup.
-            if (slot.Player is not null) { await slot.Player.DisposeAsync(); slot.Player = null; }
-            slot.Ready = false;
-            if (ReferenceEquals(slot.Change, change)) slot.Request = null;
+            if (ReferenceEquals(slot.Change, change))
+            {
+                if (!live) await DisposePlayerAsync(slot);
+                try
+                {
+                    await RestoreBackgroundAsync(slot, request, token, 0, bounded: true);
+                }
+                catch (Exception error) { Telemetry.Error("YouTubeBackgroundRecoveryFailed", error, new { slot.Surface.DisplayName }, request.RequestId); }
+                await DisposePlayerAsync(slot);
+                if (ReferenceEquals(slot.Change, change))
+                {
+                    slot.Ready = false;
+                    slot.Request = null;
+                    ReportFailure(request, slot, ex);
+                }
+            }
         }
         finally
         {
@@ -160,25 +202,59 @@ internal sealed class YouTubeManager(
             change.Dispose();
         }
     }
+    private async Task RestoreBackgroundAsync(Slot slot, ExperienceRequest request, CancellationToken token, double fadeSeconds, bool bounded = false)
+    {
+        using var restore = CancellationTokenSource.CreateLinkedTokenSource(token);
+        if (bounded) restore.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            if (IsLive(request) && liveVideoVisibility is not null)
+                await liveVideoVisibility(request, slot.Surface.DisplayName, false, restore.Token);
+            else await suppressVisualization(slot.Surface.DisplayName, false, restore.Token);
+        }
+        finally
+        {
+            // Clear the fade even if restoring a configured source fails.
+            if (!token.IsCancellationRequested)
+            {
+                using var reveal = CancellationTokenSource.CreateLinkedTokenSource(token);
+                if (bounded) reveal.CancelAfter(TimeSpan.FromSeconds(3));
+                await slot.Surface.FadeAsync(false, fadeSeconds, reveal.Token);
+            }
+        }
+    }
+    private static async Task DisposePlayerAsync(Slot slot)
+    {
+        if (slot.Player is not { } player) return;
+        slot.Player = null;
+        try { await player.DisposeAsync(); }
+        catch (Exception ex) { Telemetry.Error("YouTubeBrowserCloseFailed", ex, new { slot.Surface.DisplayName }); }
+    }
+    private void ReportFailure(ExperienceRequest request, Slot slot, Exception error)
+    {
+        playbackFailed?.Invoke(request, error);
+        report(request, slot.Surface.DisplayName, "youtube.failed");
+    }
     internal bool Owns(string display, string requestId)
         => _slots.TryGetValue(display, out var slot) && slot.Request?.RequestId == requestId;
     internal (string Status, double? Position)? LivePlayback(string display, string requestId)
     {
         if (!_slots.TryGetValue(display, out var slot) || slot.Request?.RequestId != requestId) return null;
-        if (slot.Request.IsStop) return ("Ended", slot.Player is YouTubePlayer ending ? ending.PositionSeconds : null);
-        return slot.Player is { } player ? (player.Status, player is YouTubePlayer actual ? actual.PositionSeconds : null) : null;
+        if (slot.Request.IsStop) return ("Ended", slot.Player?.PositionSeconds);
+        return slot.Player is { } player ? (player.Status, player.PositionSeconds) : null;
     }
     internal bool Active(string display) => _slots.TryGetValue(display, out var slot) && slot.Request is not null;
-    internal async Task ReleaseAsync(string display, CancellationToken cancellation)
+    internal async Task ReleaseAsync(string display, CancellationToken cancellation, string? expectedRequest = null)
     {
         if (!_slots.TryGetValue(display, out var slot)) return;
+        if (expectedRequest is not null && slot.Request?.RequestId != expectedRequest) return;
         slot.Change?.Cancel(); slot.Change = null; slot.Request = null; slot.Ready = false;
         await slot.Gate.WaitAsync(cancellation);
         try
         {
             // A newer command arriving during cleanup owns the next source change.
             if (slot.Change is not null || slot.Request is not null) return;
-            if (slot.Player is { } player) { slot.Player = null; await player.DisposeAsync(); }
+            await DisposePlayerAsync(slot);
         }
         finally { slot.Gate.Release(); }
     }
@@ -187,12 +263,17 @@ internal sealed class YouTubeManager(
         if (_stopping) return;
         foreach (var slot in _slots.Values.ToArray())
         {
-            slot.Player?.SetStandby(_standby || !slot.Surface.Available);
-            if (_standby || !slot.Surface.Available) continue;
-            slot.Player?.Place(slot.Surface.Bounds, slot.Surface.Handle);
+            var pendingLive = slot.Request is { } active && IsLive(active) && !slot.Ready;
+            slot.Player?.SetStandby(_standby || !pendingLive && !slot.Surface.Available);
+            if (_standby || !slot.Surface.Available && !pendingLive) continue;
+            if (!pendingLive) slot.Player?.Place(slot.Surface.Bounds, slot.Surface.Handle);
             if (slot.Change is null && slot.Ready && slot.Request is { } request && slot.Player is { } player &&
-                (player.HasExited || player.Status == "Ended" && !request.Loop))
-                Handle(slot.Surface, request with { Command = "stop", Loop = false, PlaybackRequestId = request.RequestId });
+                (player.HasExited || player.Status.StartsWith("YouTube error", StringComparison.Ordinal) ||
+                    player.Status.StartsWith("Failed", StringComparison.Ordinal) || player.Status == "Ended" && !request.Loop))
+            {
+                var error = player.Status == "Ended" ? null : new InvalidOperationException(player.Status);
+                BeginChange(slot, request with { Command = "stop", Loop = false, PlaybackRequestId = request.RequestId }, error);
+            }
         }
     }
     internal void SetStandby(bool standby)

@@ -13,6 +13,8 @@ internal sealed partial class ExperienceHost
     private readonly SemaphoreSlim _liveGate = new(1);
     private readonly YouTubeMusicLookup _liveVideos = new();
     private string? _liveItemId, _liveDisplay, _liveVideoRequest, _liveProvider, _liveDeviceId;
+    private string? _liveVideoAttempt;
+    private bool _liveVideoVisible, _liveSpotifyWindowFallback;
     private LiveTrack? _liveTrack;
     private string _livePhase = "idle";
     private double? _livePosition;
@@ -66,7 +68,7 @@ internal sealed partial class ExperienceHost
                     {
                         var controls = await spotify.ControlsAsync(null, token);
                         result = new { deviceName = controls.Playback.DeviceName, playing = controls.Playback.Playing,
-                            devices = controls.Destinations.Select(device => new { device.Name, device.Active, device.Restricted, device.Type }),
+                            devices = controls.Destinations.Select(device => new { device.Name, device.Active, device.Restricted, device.Type, device.Volume }),
                             betaAvailable = controls.Destinations.Count(device => device.Id is not null && !device.Restricted &&
                                 string.Equals(device.Name, LivePlaybackHost, StringComparison.OrdinalIgnoreCase) &&
                                 string.Equals(device.Type, "Computer", StringComparison.OrdinalIgnoreCase)) == 1 };
@@ -115,6 +117,26 @@ internal sealed partial class ExperienceHost
             return;
         }
         var track = await spotify.LiveTrackAsync(parts[1], token);
+        // If Alpha restarted while Beta kept playing the requested song, recover
+        // the existing confirmed device and position without issuing another play.
+        if (_liveItemId is null)
+        {
+            var controls = await spotify.ControlsAsync(null, token);
+            var playback = controls.Playback;
+            var destinations = controls.Destinations.Where(device => device.Id is not null && !device.Restricted &&
+                string.Equals(device.Name, LivePlaybackHost, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(device.Type, "Computer", StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (destinations.Length == 1 && playback.Playing == true && playback.DeviceActive && !playback.DeviceRestricted &&
+                playback.DeviceId == destinations[0].Id && string.Equals(playback.DeviceName, LivePlaybackHost, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(playback.DeviceType, "Computer", StringComparison.OrdinalIgnoreCase) &&
+                (SpotifyTrackId(playback.ItemId) == track.Id || playback.ItemId == track.Id))
+            {
+                _liveItemId = parts[0]; _liveTrack = track; _liveProvider = "spotify";
+                _liveDeviceId = playback.DeviceId; _livePosition = playback.PositionSeconds;
+                _livePhase = "playing";
+                return;
+            }
+        }
         await StopLiveSpotifyAsync(spotify, token);
         _liveItemId = parts[0];
         _liveTrack = track;
@@ -197,51 +219,167 @@ internal sealed partial class ExperienceHost
         var parts = value.Split(':', 2);
         if (parts.Length != 2 || !Guid.TryParseExact(parts[0], "N", out _) ||
             !Regex.IsMatch(parts[1], @"\A[A-Za-z0-9_-]{11}\z")) throw new ArgumentException("Invalid Live music video.");
-        if (_liveItemId == parts[0] && _liveProvider == "youtube" && _livePhase is "playing" or "ended") return;
-        await PrepareLivePresentationAsync(parts[0], "youtube", async (surface, display) =>
+        if (_liveItemId == parts[0] && _liveVideoAttempt == parts[1]) return;
+        // Spotify owns the audio track. Its visualization remains on screen while
+        // we attempt a muted music video, and a failed attempt does not change audio.
+        await PrepareLiveSpotifyAsync(parts[0], token);
+        var display = _liveDisplay ?? throw new InvalidOperationException("Beta display is unavailable.");
+        var surface = _displays.Select(display) ?? throw new InvalidOperationException("Beta display is unavailable.");
+        await _spotifyViewGate.WaitAsync(token);
+        try
         {
-            ReleaseSpotifyPresentation();
-            await _youtube.ReleaseAsync(display, token);
-            _liveVideoRequest = Guid.NewGuid().ToString("N");
+            _liveVideoAttempt = parts[1];
+            _liveProvider = "youtube";
+            _livePhase = "starting";
+            var requestId = _liveVideoRequest = Guid.NewGuid().ToString("N");
             _liveVideoReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            _youtube.Handle(surface, new ExperienceRequest
+            var request = new ExperienceRequest
             {
                 Experience = "youtube", Command = "play", Value = parts[1], DisplayName = display,
-                RequestId = _liveVideoRequest, Source = "NexusLive", Loop = false, Mute = false,
-            });
+                RequestId = requestId, Source = "NexusLive", Loop = false, Mute = true,
+            };
+            _youtube.Handle(surface, request);
             bool ready;
-            try { ready = await _liveVideoReady.Task.WaitAsync(TimeSpan.FromSeconds(Math.Min(20, _options.YouTube.ReadyTimeoutSeconds + 3)), token); }
+            try
+            {
+                ready = _youtube.Owns(display, requestId) && await _liveVideoReady.Task.WaitAsync(
+                    TimeSpan.FromSeconds(Math.Min(45, _options.YouTube.ReadyTimeoutSeconds + 12)), token);
+            }
             catch (TimeoutException) { ready = false; }
-            finally { _liveVideoReady = null; }
             if (!ready)
             {
-                _liveVideoRequest = null;
-                await _youtube.ReleaseAsync(display, token);
-                await _displays.AllowConfiguredBackgroundAsync(display);
-                throw new InvalidOperationException("Beta could not play the music video.");
+                // A timeout or a rejected slot also needs to recover the existing
+                // visualization. Never release a newer request on this display.
+                await SetLiveVideoVisibilityAsync(request, display, false, token);
+                await _youtube.ReleaseAsync(display, token, requestId);
+                if (!_youtube.Active(display)) await ClearLiveFadeAsync(surface, display, token);
+                LiveSpotifyFallback();
             }
-            _livePhase = "playing";
-        }, token);
+            else if (_liveVideoRequest == requestId) _livePhase = "playing";
+        }
+        finally { _liveVideoReady = null; _spotifyViewGate.Release(); }
     }
 
     private async Task PrepareLiveSpotifyAsync(string itemId, CancellationToken token)
     {
         if (!Guid.TryParseExact(itemId, "N", out _)) throw new ArgumentException("Invalid Live request.");
         if (_liveItemId == itemId && _liveProvider == "spotify" && _livePhase == "ready" &&
-            _spotifyApplication.ProcessIds().Length > 0) return;
+            _liveDisplay is { } current && LiveSpotifyViewReady(current) && _spotifyApplication.ProcessIds().Length > 0) return;
+        // Keep the current Spotify presentation across songs. If the previous song
+        // has a video, unpark its existing visualization before closing the browser.
+        if (_liveDisplay is { } retained && _spotifySessionDisplay == retained &&
+            _spotifyApplication.ProcessIds().Length > 0 && (_liveProvider == "spotify" && !_youtube.Active(retained) && LiveSpotifyViewReady(retained) ||
+                _liveVideoRequest is { } owned && _youtube.Owns(retained, owned)))
+        {
+            await _spotifyViewGate.WaitAsync(token);
+            try
+            {
+                var previous = _liveVideoRequest;
+                _liveVideoRequest = null;
+                if (_liveVideoVisible) await RestoreLiveSpotifyViewAsync(retained, token);
+                if (previous is not null) await _youtube.ReleaseAsync(retained, token, previous);
+                if (_displays.Select(retained) is { } window) await ClearLiveFadeAsync(window, retained, token);
+                _liveItemId = itemId;
+                _liveVideoAttempt = null;
+                LiveSpotifyFallback();
+                return;
+            }
+            finally { _spotifyViewGate.Release(); }
+        }
         await PrepareLivePresentationAsync(itemId, "spotify", async (surface, display) =>
         {
             await _youtube.ReleaseAsync(display, token);
             await _displays.AllowConfiguredBackgroundAsync(display);
+            await ClearLiveFadeAsync(surface, display, token);
             _spotifyVisual = "gforce";
-            // Preserve visualizations where installed. Otherwise show the actual
-            // Beta Spotify player, instead of presenting an empty background.
-            bool showSpotify = false;
-            try { _ = VisualizationManager.Executable(_options.Visualization); }
-            catch (FileNotFoundException) { showSpotify = true; }
-            await PresentSpotifyAsync(surface, display, showSpotify, token);
+            // Show Spotify's window while G-Force actually becomes ready. Missing,
+            // failing, or slow visualization software must not produce a blank display.
+            await PresentSpotifyAsync(surface, display, true, token);
+            try
+            {
+                _ = VisualizationManager.Executable(_options.Visualization);
+                _displays.ShowSpotifyVisualization(display, false);
+                var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
+                while (!_displays.SpotifyVisualizationReady(display) && DateTimeOffset.UtcNow < deadline)
+                {
+                    await Task.Delay(100, token);
+                    _displays.Refresh();
+                }
+                if (_displays.SpotifyVisualizationReady(display))
+                {
+                    _spotifyInFront = false;
+                    SpotifyApplication.MinimizeWindow(_selectedSpotifyWindow);
+                    YieldSpotifyDisplay(null);
+                }
+                else _displays.ShowSpotifyVisualization(display, true);
+            }
+            catch (FileNotFoundException) { }
             _livePhase = "ready";
         }, token);
+    }
+
+    // Called by the display's serialized YouTube change, while the starting
+    // Live command owns the Spotify view gate. Subsequent video completion owns
+    // the same gate independently. Keep the existing G-Force process parked,
+    // instead of stopping it and risking another black startup interval.
+    private async Task SetLiveVideoVisibilityAsync(ExperienceRequest request, string display, bool visible, CancellationToken token)
+    {
+        if (_liveVideoRequest != request.RequestId || _liveDisplay != display) return;
+        bool acquire = _liveVideoReady is null;
+        if (acquire) await _spotifyViewGate.WaitAsync(token);
+        try
+        {
+            if (_liveVideoRequest != request.RequestId || _liveDisplay != display) return;
+            token.ThrowIfCancellationRequested();
+            if (visible)
+            {
+                _liveSpotifyWindowFallback = _spotifyInFront;
+                _liveVideoVisible = true;
+                _displays.ShowSpotifyVisualization(display, true);
+                SpotifyApplication.MinimizeWindow(_selectedSpotifyWindow);
+                _spotifyInFront = false;
+                YieldSpotifyDisplay(null);
+            }
+            else if (_liveVideoVisible)
+                await RestoreLiveSpotifyViewAsync(display, token);
+        }
+        finally { if (acquire) _spotifyViewGate.Release(); }
+    }
+
+    private bool LiveSpotifyViewReady(string display) => _spotifyInFront
+        ? SpotifyApplication.WindowReady(_selectedSpotifyWindow) : _displays.SpotifyVisualizationReady(display);
+
+    private async Task RestoreLiveSpotifyViewAsync(string display, CancellationToken token)
+    {
+        _liveVideoVisible = false;
+        if (!_liveSpotifyWindowFallback)
+        {
+            _displays.ShowSpotifyVisualization(display, false);
+            if (_displays.SpotifyVisualizationReady(display)) return;
+        }
+        var surface = _displays.Select(display) ?? throw new InvalidOperationException("Beta display is unavailable.");
+        await PresentSpotifyAsync(surface, display, true, token);
+    }
+
+    private async Task ClearLiveFadeAsync(MainWindow surface, string display, CancellationToken token)
+    {
+        using var reveal = CancellationTokenSource.CreateLinkedTokenSource(token);
+        reveal.CancelAfter(TimeSpan.FromSeconds(3));
+        try { await surface.FadeBackgroundAsync(false, 0, reveal.Token); }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+        catch (InvalidOperationException ex)
+        {
+            PhotoBooth.Diagnostics.Telemetry.Warning("LiveBackgroundRevealFailed", new { display, ex.Message });
+        }
+    }
+
+    private void LiveSpotifyFallback()
+    {
+        _liveVideoRequest = null;
+        _liveVideoVisible = false;
+        _liveProvider = "spotify";
+        _livePhase = "ready";
+        _livePosition = null;
     }
 
     private async Task PrepareLivePresentationAsync(string itemId, string provider,
@@ -281,12 +419,16 @@ internal sealed partial class ExperienceHost
             else
             {
                 _livePosition = playback.Value.Position;
-                if (playback.Value.Status == "Ended") _livePhase = "ended";
+                // The video is only a visual for the Spotify track. Its end or
+                // failure is handled by the manager and does not end the song.
             }
         }
-        if (_liveProvider == "spotify" && _livePhase == "ready" && !spotifyRunning) _livePhase = "idle";
+        var spotifyViewReady = _liveDisplay is { } activeDisplay && LiveSpotifyViewReady(activeDisplay);
+        if (_liveProvider == "spotify" && _livePhase is "ready" or "recovering")
+            _livePhase = !spotifyRunning ? "idle" : spotifyViewReady ? "ready" : "recovering";
         return new { itemId = _liveItemId, provider = _liveProvider, phase = _livePhase, positionSeconds = _livePosition,
-            host = _options.EffectiveDeviceName, spotifyRunning };
+            host = _options.EffectiveDeviceName, spotifyRunning, videoVisible = _liveVideoVisible,
+            spotifyViewReady, visualMode = _liveVideoVisible ? "youtube" : _spotifyInFront ? "spotify" : "gforce" };
     }
 
     private async Task StopLivePresentationAsync(CancellationToken token)
@@ -295,16 +437,22 @@ internal sealed partial class ExperienceHost
         var display = _liveDisplay;
         var request = _liveVideoRequest;
         _liveVideoRequest = null;
+        _liveVideoAttempt = null;
+        _liveVideoVisible = false;
         _liveVideoReady?.TrySetResult(false);
         _liveItemId = _liveProvider = _liveDisplay = null;
         _livePhase = "idle";
         _livePosition = null;
         if (provider == "youtube" && display is not null && request is not null && _youtube.Owns(display, request))
         {
-            await _youtube.ReleaseAsync(display, token);
-            await _displays.AllowConfiguredBackgroundAsync(display);
+            await _youtube.ReleaseAsync(display, token, request);
+            if (!_youtube.Active(display))
+            {
+                await _displays.AllowConfiguredBackgroundAsync(display);
+                if (_displays.Select(display) is { } surface) await ClearLiveFadeAsync(surface, display, token);
+            }
         }
-        if (provider == "spotify" && display == _spotifySessionDisplay)
+        if (display is not null && display == _spotifySessionDisplay)
             ReleaseSpotifyPresentation();
     }
 
@@ -329,7 +477,10 @@ internal sealed partial class ExperienceHost
     {
         if (_liveVideoRequest is null || request.RequestId != _liveVideoRequest) return;
         if (name == "youtube.playing") _liveVideoReady?.TrySetResult(true);
-        else if (name == "youtube.failed") { _liveVideoReady?.TrySetResult(false); _livePhase = "interrupted"; }
-        else if (name == "youtube.stopped") _livePhase = "ended";
+        else if (name is "youtube.failed" or "youtube.stopped")
+        {
+            LiveSpotifyFallback();
+            _liveVideoReady?.TrySetResult(false);
+        }
     }
 }

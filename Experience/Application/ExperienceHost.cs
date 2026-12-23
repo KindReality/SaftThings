@@ -419,7 +419,8 @@ internal sealed partial class ExperienceHost : IAsyncDisposable
         {
             await _configuration.Store.EnsureBackgroundMaskAsync(display, token);
             await _configuration.ReloadAsync();
-        }, _displays.SuppressBackgroundSourceAsync, ReportYouTube, _priorityEvents.Report, playbackFailed: ReportSpotifyAmbientFailure);
+        }, _displays.SuppressBackgroundSourceAsync, ReportYouTube, _priorityEvents.Report, playbackFailed: ReportSpotifyAmbientFailure,
+            liveVideoVisibility: SetLiveVideoVisibilityAsync);
         _audioPoll.Tick += (_, _) => _youtube.Refresh();
         _definitions = new(async definitions => { await _configuration.Store.ApplyControllerDefinitionsAsync(definitions); await _configuration.ReloadAsync(); });
         _localController = new(dispatcher, _definitions.ApplyAsync);

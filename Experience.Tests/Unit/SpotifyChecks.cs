@@ -29,6 +29,11 @@ internal static class SpotifyChecks
         }
         using (var json = JsonDocument.Parse("""{"is_playing":true,"currently_playing_type":"ad","item":null}"""))
             Check(SpotifyPlayback.Parse(json.RootElement).Title is null, "Ads and absent track metadata do not break monitoring.");
+        var musicVideoTrack = new LiveTrack("track", "Your Woman", "White Town", "", null, 260);
+        Check(YouTubeMusicLookup.Matches(musicVideoTrack, "White Town - Your Woman (Official HD Video)", "White Town"),
+            "Official HD music videos are eligible for watch-page playback.");
+        Check(!YouTubeMusicLookup.Matches(musicVideoTrack, "White Town - Your Woman (Official Video)", "Unofficial upload"),
+            "An unofficial upload is not preferred as a music visual.");
         await ClientChecks();
         await MonitorChecks();
         var blocking = new BlockingClient();
