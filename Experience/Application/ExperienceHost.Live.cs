@@ -158,7 +158,8 @@ internal sealed partial class ExperienceHost
             actualDevice = playback?.DeviceName;
             bool correctDevice = playback?.DeviceActive == true && !playback.DeviceRestricted && playback.DeviceId is not null &&
                 string.Equals(playback.DeviceName, LivePlaybackHost, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(playback.DeviceType, "Computer", StringComparison.OrdinalIgnoreCase);
+                string.Equals(playback.DeviceType, "Computer", StringComparison.OrdinalIgnoreCase) &&
+                (_liveDeviceId is null || playback.DeviceId == _liveDeviceId);
             bool correctTrack = SpotifyTrackId(playback?.ItemId) == track.Id || playback?.ItemId == track.Id;
             if (correctDevice && correctTrack)
             {
@@ -169,13 +170,15 @@ internal sealed partial class ExperienceHost
                 _livePhase = wrapped ? "ended" : playback.Playing ? "playing" :
                     playback.PositionSeconds >= track.DurationSeconds - 1 ? "ended" : "paused";
             }
+            else if (_liveDeviceId is not null && _livePosition >= track.DurationSeconds - 12 &&
+                !correctTrack && (correctDevice || playback?.Playing != true)) _livePhase = "ended";
             else if (!correctDevice || _livePhase == "moved") _livePhase = "moved";
-            else if (_livePosition >= track.DurationSeconds - 12) _livePhase = "ended";
             else _livePhase = "interrupted";
         }
         return new { itemId = _liveItemId, track = _liveTrack, provider = _liveProvider, phase = _livePhase,
             positionSeconds = _livePosition, deviceName = actualDevice, expectedDevice = LivePlaybackHost,
-            deviceVerified = _livePhase is "playing" or "paused" && string.Equals(actualDevice, LivePlaybackHost, StringComparison.OrdinalIgnoreCase),
+            deviceVerified = (_livePhase is "playing" or "paused" && string.Equals(actualDevice, LivePlaybackHost, StringComparison.OrdinalIgnoreCase)) ||
+                (_livePhase == "ended" && _liveDeviceId is not null),
             youtubeLookupConfigured = YouTubeDataApiKey.Read() is not null };
     }
 
