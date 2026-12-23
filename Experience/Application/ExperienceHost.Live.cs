@@ -61,7 +61,8 @@ internal sealed partial class ExperienceHost
                 {
                     var spotify = LiveSpotify();
                     if (action == "live_search") result = await spotify.SearchLiveAsync(value, offset, token);
-                    else if (action == "live_fallback") result = await spotify.RandomLiveTrackAsync(value, token);
+                    else if (action == "live_fallback")
+                        result = await spotify.RandomLiveTrackAsync(value, token, offset > 0 ? offset - 1 : null);
                     else if (action == "live_find_video")
                     {
                         var track = await spotify.LiveTrackAsync(value, token);

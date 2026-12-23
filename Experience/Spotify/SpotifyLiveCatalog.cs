@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace Experience;
 
 internal sealed record LiveTrack(string Id, string Title, string Artist, string Album, string? Artwork, double DurationSeconds,
-    string? LinkedFromId = null, string? Isrc = null)
+    string? LinkedFromId = null, string? Isrc = null, bool? Explicit = null)
 {
     internal bool Matches(SpotifyPlayback? playback, string? confirmedTrackId = null)
     {
@@ -43,7 +43,7 @@ internal sealed partial class SpotifyPlaybackClient
         return ParseLiveTrack(result.RootElement) ?? throw new InvalidOperationException("Track is unavailable.");
     }
 
-    internal async Task<LiveTrack> RandomLiveTrackAsync(string playlist, CancellationToken token)
+    internal async Task<LiveTrack> RandomLiveTrackAsync(string playlist, CancellationToken token, int? selectionIndex = null)
     {
         var playlistId = playlist;
         if (!IsSpotifyId(playlistId))
@@ -67,7 +67,8 @@ internal sealed partial class SpotifyPlaybackClient
         if (total <= 0) throw new InvalidOperationException("Fallback playlist is empty.");
         for (var attempt = 0; attempt < 6; attempt++)
         {
-            using var result = await ReadLiveDocumentAsync(path + Random.Shared.Next(total), token);
+            var index = selectionIndex.HasValue ? (selectionIndex.Value + attempt) % total : Random.Shared.Next(total);
+            using var result = await ReadLiveDocumentAsync(path + index, token);
             foreach (var entry in result.RootElement.GetProperty("items").EnumerateArray())
             {
                 if (entry.ValueKind != JsonValueKind.Object) continue;
@@ -185,6 +186,7 @@ internal sealed partial class SpotifyPlaybackClient
         return new(id, title, artist, Text(album, "name"), art.Length > 0 ? art : null,
             duration.ValueKind == JsonValueKind.Number ? duration.GetDouble() / 1000 : 0,
             SpotifyPlayback.TrackId(Text(linked, "id")) ?? SpotifyPlayback.TrackId(Text(linked, "uri")),
-            SpotifyPlayback.RecordingCode(Text(Field(item, "external_ids"), "isrc")));
+            SpotifyPlayback.RecordingCode(Text(Field(item, "external_ids"), "isrc")),
+            Field(item, "explicit").ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null });
     }
 }
