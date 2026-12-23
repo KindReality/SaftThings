@@ -1,5 +1,6 @@
 using System.Net.Http;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Experience;
 
@@ -13,6 +14,22 @@ internal sealed record LiveTrack(string Id, string Title, string Artist, string 
         bool Known(string id) => id == Id || id == LinkedFromId || id == confirmedTrackId;
         return Known(actual) || playback.LinkedFromId is { } linked && Known(linked) ||
             Isrc is not null && string.Equals(Isrc, playback.Isrc, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Spotify can substitute a remastered release for the requested recording.
+    // Accept only the same song and artist at a closely matching duration.
+    internal bool MatchesRemaster(SpotifyPlayback? playback)
+    {
+        if (playback is null || SpotifyPlayback.TrackId(playback.ItemId) is null ||
+            playback.Type is not (null or "track") || playback.DurationSeconds is not { } duration ||
+            DurationSeconds <= 0 || Math.Abs(duration - DurationSeconds) > 8 ||
+            !string.Equals(Artist.Trim(), playback.Artist?.Trim(), StringComparison.OrdinalIgnoreCase)) return false;
+        static string SongTitle(string? title) => Regex.Replace(title?.Trim() ?? "",
+            @"\s*(?:[-–]\s*|\(\s*)(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?\)?\s*$", "",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Trim();
+        return !string.Equals(Title, playback.Title, StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(SongTitle(Title)) &&
+            string.Equals(SongTitle(Title), SongTitle(playback.Title), StringComparison.OrdinalIgnoreCase);
     }
 }
 internal sealed record LiveSearchPage(LiveTrack[] Tracks, string[] Artists, string[] Albums, int? Next);
@@ -83,7 +100,13 @@ internal sealed partial class SpotifyPlaybackClient
     {
         var id = track.Id;
         if (!IsSpotifyId(id)) throw new ArgumentException("Invalid Spotify track ID.");
-        var player = await ActivateLocalDeviceAsync(host, token, requireComputer: true);
+        var player = await ActivateLocalDeviceAsync(host, token, requireComputer: true, preservePlaying: true);
+        if (player.Playing)
+        {
+            if (await VerifyLiveRecordingAsync(track, player, token, acceptRemaster: true) is { } alreadyPlaying)
+                return alreadyPlaying;
+            throw new InvalidOperationException("Spotify is already playing another song; waiting for it to finish.");
+        }
         var session = await ConnectedAsync(token);
         var device = Uri.EscapeDataString(player.DeviceId!);
         if (player.Repeat is not "off")
@@ -110,16 +133,17 @@ internal sealed partial class SpotifyPlaybackClient
             var actualId = SpotifyPlayback.TrackId(current.ItemId);
             if (actualId is null || actualId == checkedTrack) continue;
             checkedTrack = actualId;
-            if (await VerifyLiveRecordingAsync(track, current, token) is { } confirmed) return confirmed;
+            if (await VerifyLiveRecordingAsync(track, current, token, acceptRemaster: true) is { } confirmed) return confirmed;
         }
         throw new InvalidOperationException("Spotify did not confirm the requested song.");
     }
 
     // Player state can omit the external recording identifier. Resolve the actual
     // catalog track once and verify the returned identity before trusting its ISRC.
-    internal async Task<SpotifyPlayback?> VerifyLiveRecordingAsync(LiveTrack track, SpotifyPlayback playback, CancellationToken token)
+    internal async Task<SpotifyPlayback?> VerifyLiveRecordingAsync(LiveTrack track, SpotifyPlayback playback, CancellationToken token,
+        bool acceptRemaster = false)
     {
-        if (track.Matches(playback)) return playback;
+        if (track.Matches(playback) || acceptRemaster && track.MatchesRemaster(playback)) return playback;
         if (playback.Type is not (null or "track") || SpotifyPlayback.TrackId(playback.ItemId) is not { } actualId ||
             playback.Isrc is not null && track.Isrc is not null) return null;
         LiveTrack actual;

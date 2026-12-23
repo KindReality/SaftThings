@@ -19,6 +19,8 @@ internal sealed partial class ExperienceHost
     private LiveTrack? _liveTrack;
     private string _livePhase = "idle";
     private double? _livePosition;
+    private double? _liveDuration;
+    private DateTimeOffset? _liveExpectedEnd, _liveMissingSince;
     private TaskCompletionSource<bool>? _liveVideoReady;
     private static readonly JsonSerializerOptions LiveJson = new(JsonSerializerDefaults.Web);
 
@@ -86,6 +88,7 @@ internal sealed partial class ExperienceHost
                         {
                             if (message.IsExpired(DateTimeOffset.UtcNow)) throw new InvalidOperationException("Live media request expired.");
                             if (action == "live_start") await StartLiveSpotifyAsync(value, spotify, token);
+                            else if (action == "live_recover") await RecoverLiveItemAsync(value, spotify, token);
                             else if (action == "live_reassert") await ReassertLiveSpotifyAsync(value, spotify, token);
                             else if (action == "live_stop") await StopLiveSpotifyAsync(spotify, token);
                             else if (action is "live_pause" or "live_resume")
@@ -118,23 +121,49 @@ internal sealed partial class ExperienceHost
     {
         var parts = value.Split(':', 2);
         if (parts.Length != 2 || !Guid.TryParseExact(parts[0], "N", out _)) throw new ArgumentException("Invalid Live request.");
-        if (_liveItemId == parts[0] && _livePhase is "playing" or "paused" or "ended") return;
-        if (_liveItemId == parts[0] && _livePhase == "moved")
+        if (_liveItemId == parts[0] && _livePhase != "waiting") return;
+        if (_liveItemId != null && _liveItemId != parts[0] && _livePhase != "ended")
         {
-            await ReassertLiveSpotifyAsync(parts[0], spotify, token);
-            return;
+            await ReadLiveSpotifyStateAsync(spotify, token);
+            if (_livePhase != "ended") return;
         }
         var track = await spotify.LiveTrackAsync(parts[1], token);
-        // If Alpha restarted while Beta kept playing the requested song, recover
-        // the existing confirmed device and position without issuing another play.
-        if (_liveItemId is null && await RecoverLiveSpotifyAsync(parts[0], track, false, spotify, token)) return;
-        await StopLiveSpotifyAsync(spotify, token);
+        if (await RecoverLiveSpotifyAsync(parts[0], track, false, spotify, token)) return;
+        var playback = await spotify.ReadAsync(token);
+        if (playback is null) throw new InvalidOperationException("Spotify playback could not be verified.");
+        // Never transfer or start playback over an existing song. A new request
+        // may wait until the provider confirms the previous song has finished.
         _liveItemId = parts[0];
         _liveTrack = track;
         _liveProvider = "spotify";
+        _liveDeviceId = _liveConfirmedTrackId = null;
+        _livePosition = _liveDuration = null;
+        _liveExpectedEnd = _liveMissingSince = null;
+        if (playback.Playing)
+        {
+            _livePhase = "waiting";
+            return;
+        }
         _livePhase = "starting";
-        _livePosition = 0;
         await PlayOnBetaAsync(spotify, track, 0, token);
+    }
+
+    private async Task RecoverLiveItemAsync(string value, SpotifyPlaybackClient spotify, CancellationToken token)
+    {
+        var parts = value.Split(':', 2);
+        if (parts.Length != 2 || !Guid.TryParseExact(parts[0], "N", out _))
+            throw new ArgumentException("Invalid Live recovery request.");
+        if (_liveItemId == parts[0]) return;
+        if (_liveItemId is not null && _livePhase != "ended") return;
+        var track = await spotify.LiveTrackAsync(parts[1], token);
+        if (await RecoverLiveSpotifyAsync(parts[0], track, true, spotify, token)) return;
+        _liveItemId = parts[0];
+        _liveTrack = track;
+        _liveProvider = "spotify";
+        _liveDeviceId = _liveConfirmedTrackId = null;
+        _livePosition = _liveDuration = null;
+        _liveExpectedEnd = _liveMissingSince = null;
+        _livePhase = "unconfirmed";
     }
 
     private async Task<bool> RecoverLiveSpotifyAsync(string itemId, LiveTrack track, bool allowPaused,
@@ -149,13 +178,26 @@ internal sealed partial class ExperienceHost
             playback.DeviceRestricted || playback.DeviceId != destinations[0].Id ||
             !string.Equals(playback.DeviceName, LivePlaybackHost, StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(playback.DeviceType, "Computer", StringComparison.OrdinalIgnoreCase) ||
-            await spotify.VerifyLiveRecordingAsync(track, playback, token) is not { } confirmed)
+            await spotify.VerifyLiveRecordingAsync(track, playback, token, acceptRemaster: true) is not { } confirmed)
             return false;
         _liveItemId = itemId; _liveTrack = track; _liveProvider = "spotify";
-        _liveDeviceId = confirmed.DeviceId; _livePosition = confirmed.PositionSeconds;
-        _liveConfirmedTrackId = SpotifyPlayback.TrackId(confirmed.ItemId);
-        _livePhase = confirmed.Playing ? "playing" : "paused";
+        ObserveLivePlayback(track, confirmed);
         return true;
+    }
+
+    private void ObserveLivePlayback(LiveTrack track, SpotifyPlayback playback)
+    {
+        var completed = !playback.Playing && _liveExpectedEnd is { } end &&
+            DateTimeOffset.UtcNow >= end && playback.PositionSeconds is <= 1;
+        _liveDeviceId = playback.DeviceId;
+        _liveConfirmedTrackId = SpotifyPlayback.TrackId(playback.ItemId);
+        _livePosition = playback.PositionSeconds ?? _livePosition;
+        _liveDuration = playback.DurationSeconds ?? track.DurationSeconds;
+        _liveMissingSince = null;
+        _liveExpectedEnd = playback.Playing && _livePosition is { } position && _liveDuration > 0
+            ? DateTimeOffset.UtcNow.AddSeconds(Math.Max(0, _liveDuration.Value - position)) : null;
+        _livePhase = completed || !playback.Playing && _livePosition >= _liveDuration - 1 ? "ended" :
+            playback.Playing ? "playing" : "paused";
     }
 
     private async Task SetLiveSpotifyPausedAsync(string value, bool paused, SpotifyPlaybackClient spotify, CancellationToken token)
@@ -206,14 +248,11 @@ internal sealed partial class ExperienceHost
         try
         {
             var confirmed = await spotify.PlayLiveTrackAsync(track, LivePlaybackHost, token, position);
-            _liveDeviceId = confirmed.DeviceId;
-            _liveConfirmedTrackId = SpotifyPlayback.TrackId(confirmed.ItemId);
-            _livePosition = confirmed.PositionSeconds ?? position;
-            _livePhase = "playing";
+            ObserveLivePlayback(track, confirmed);
         }
         catch
         {
-            _livePhase = "moved";
+            _livePhase = "unconfirmed";
             throw;
         }
     }
@@ -223,14 +262,14 @@ internal sealed partial class ExperienceHost
         if (_liveItemId != itemId || _liveTrack is not { } track || _liveProvider != "spotify")
             throw new InvalidOperationException("Live request has changed.");
         await ReadLiveSpotifyStateAsync(spotify, token);
-        if (_livePhase != "moved") return;
-        await PlayOnBetaAsync(spotify, track, Math.Clamp(_livePosition ?? 0, 0, Math.Max(0, track.DurationSeconds - 1)), token);
+        // This legacy recovery entry point is observation-only. A transfer or
+        // transient missing device cannot justify issuing another play command.
     }
 
     private async Task<object> ReadLiveSpotifyStateAsync(SpotifyPlaybackClient spotify, CancellationToken token)
     {
         string? actualDevice = null, actualTrackId = null, actualLinkedFromId = null, actualIsrc = null;
-        if (_liveTrack is { } track && _livePhase is "playing" or "paused" or "moved")
+        if (_liveTrack is { } track && _livePhase is "playing" or "paused" or "moved" or "unconfirmed" or "waiting" or "starting")
         {
             var playback = await spotify.ReadAsync(token);
             actualDevice = playback?.DeviceName;
@@ -242,8 +281,8 @@ internal sealed partial class ExperienceHost
                 string.Equals(playback.DeviceType, "Computer", StringComparison.OrdinalIgnoreCase) &&
                 (_liveDeviceId is null || playback.DeviceId == _liveDeviceId);
             bool correctTrack = track.Matches(playback, _liveConfirmedTrackId);
-            if (correctDevice && !correctTrack && _livePhase == "moved" &&
-                await spotify.VerifyLiveRecordingAsync(track, playback!, token) is { } recovered)
+            if (correctDevice && !correctTrack &&
+                await spotify.VerifyLiveRecordingAsync(track, playback!, token, acceptRemaster: true) is { } recovered)
             {
                 playback = recovered;
                 correctTrack = true;
@@ -252,18 +291,31 @@ internal sealed partial class ExperienceHost
             }
             if (correctDevice && correctTrack)
             {
-                _liveDeviceId = playback!.DeviceId;
-                _liveConfirmedTrackId = actualTrackId;
-                var previous = _livePosition;
-                _livePosition = playback.PositionSeconds;
-                var wrapped = previous >= track.DurationSeconds - 12 && _livePosition < 3;
-                _livePhase = wrapped ? "ended" : playback.Playing ? "playing" :
-                    playback.PositionSeconds >= track.DurationSeconds - 1 ? "ended" : "paused";
+                if (_livePhase != "waiting" || playback!.Playing) ObserveLivePlayback(track, playback!);
             }
-            else if (_liveDeviceId is not null && _livePosition >= track.DurationSeconds - 12 &&
-                !correctTrack && (correctDevice || playback?.Playing != true)) _livePhase = "ended";
-            else if (!correctDevice || _livePhase == "moved") _livePhase = "moved";
-            else _livePhase = "interrupted";
+            else if (_livePhase != "waiting")
+            {
+                var now = DateTimeOffset.UtcNow;
+                // A missing/changed provider observation must never send another
+                // play command. Only a verified end or a sustained empty player
+                // after its last confirmed expected end permits advancement.
+                if (_liveDeviceId is not null && _liveExpectedEnd is { } completedAt && now >= completedAt &&
+                    correctDevice && actualTrackId is not null && !correctTrack)
+                {
+                    _livePhase = "ended";
+                }
+                else if (_liveDeviceId is not null && _liveExpectedEnd is { } end && now >= end.AddSeconds(2) &&
+                    playback == SpotifyPlayback.Empty)
+                {
+                    _liveMissingSince ??= now;
+                    _livePhase = now - _liveMissingSince >= TimeSpan.FromSeconds(3) ? "ended" : "unconfirmed";
+                }
+                else
+                {
+                    _liveMissingSince = null;
+                    _livePhase = "unconfirmed";
+                }
+            }
         }
         return new { itemId = _liveItemId, track = _liveTrack, provider = _liveProvider, phase = _livePhase,
             positionSeconds = _livePosition, deviceName = actualDevice, expectedDevice = LivePlaybackHost,
@@ -282,6 +334,8 @@ internal sealed partial class ExperienceHost
         _liveTrack = null;
         _livePhase = "idle";
         _livePosition = null;
+        _liveDuration = null;
+        _liveExpectedEnd = _liveMissingSince = null;
     }
 
     private async Task StartLiveVideoAsync(string value, CancellationToken token)

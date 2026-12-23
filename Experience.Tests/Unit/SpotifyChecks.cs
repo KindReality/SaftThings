@@ -70,6 +70,13 @@ internal static class SpotifyChecks
         Check(selected.Matches(SpotifyPlayback.Parse(sameRecording.RootElement)), "A verified matching ISRC confirms the same recording across catalog IDs.");
         Check(!selected.Matches(SpotifyPlayback.Parse(otherRecording.RootElement)) && !selected.Matches(SpotifyPlayback.Parse(noRecording.RootElement)),
             "Identical song titles without verified recording identity are never enough to claim ownership.");
+        var pixies = new LiveTrack("5BP0oaQ1VhuaznT77CBXQp", "Where Is My Mind?", "Pixies", "", null, 231.666,
+            Isrc: "GBAFL9700100");
+        var remaster = new SpotifyPlayback { ItemId = "7wCmS9TTVUcIhRalDYFgPy", Title = "Where Is My Mind? - 2007 Remaster",
+            Artist = "Pixies", DurationSeconds = 234.973, Isrc = "GBAFL0700145", Type = "track" };
+        Check(pixies.MatchesRemaster(remaster) && !pixies.MatchesRemaster(remaster with { Artist = "Another Artist" }) &&
+              !pixies.MatchesRemaster(remaster with { Title = "Where Is My Mind? - Live" }),
+            "Live accepts a close remaster of the requested song while excluding other artists and live versions.");
         using var relinkedCatalog = JsonDocument.Parse(Catalog(actual, null, original));
         using var originalPlayer = JsonDocument.Parse(Player(original, null));
         Check(SpotifyPlaybackClient.ParseLiveTrack(relinkedCatalog.RootElement)!.Matches(SpotifyPlayback.Parse(originalPlayer.RootElement)),
@@ -85,7 +92,7 @@ internal static class SpotifyChecks
             var handler = new Handler(); using var http = new HttpClient(handler);
             var client = new SpotifyPlaybackClient(http, store);
             handler.Replies.Enqueue(_ => Json("""{"devices":[{"id":"beta","name":"BETA","type":"Computer","is_active":true,"is_restricted":false}]}"""));
-            handler.Replies.Enqueue(_ => Json(Player(unrelated, "GBABC9700002")));
+            handler.Replies.Enqueue(_ => Json(Player(unrelated, "GBABC9700002", playing: false)));
             handler.Replies.Enqueue(request =>
             {
                 Check(request.Method == HttpMethod.Put && request.RequestUri!.PathAndQuery == "/v1/me/player/play?device_id=beta",

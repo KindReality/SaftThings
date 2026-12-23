@@ -84,7 +84,8 @@ internal sealed partial class SpotifyPlaybackClient(HttpClient http, SpotifyAuth
         return new(await ParseAsync(playback, cancellation).ConfigureAwait(false), destinations, canTransfer);
     }
 
-    internal async Task<SpotifyPlayback> ActivateLocalDeviceAsync(string host, CancellationToken cancellation, bool requireComputer = false)
+    internal async Task<SpotifyPlayback> ActivateLocalDeviceAsync(string host, CancellationToken cancellation,
+        bool requireComputer = false, bool preservePlaying = false)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(TimeSpan.FromSeconds(12));
@@ -104,6 +105,8 @@ internal sealed partial class SpotifyPlaybackClient(HttpClient http, SpotifyAuth
                     (!requireComputer || string.Equals(device.Type, "Computer", StringComparison.OrdinalIgnoreCase))).ToArray();
                 if (local.Length > 1) throw new InvalidOperationException($"Multiple Spotify destinations match {host}. Choose a destination.");
                 if (IsLocalActive(player) && (!requireComputer || local.Length == 1 && local[0].Id == player.DeviceId)) return player;
+                if (preservePlaying && player.Playing)
+                    throw new InvalidOperationException("Spotify is already playing on another device.");
                 if (!transferRequested && local.Length == 1)
                 {
                     var transferred = await ControlsAsync(local[0].Key, token).ConfigureAwait(false);
