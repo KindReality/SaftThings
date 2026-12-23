@@ -55,7 +55,7 @@ internal sealed class ExperienceAnnouncements(Func<ExperienceOptions> options) :
         _server.PublishTransient(payload, requestId, "/live/" + requestId);
         return _server.Port;
     }
-    public void Start() { if (_started) return; _started = true; _loop = RunAsync(); }
+    public void Start() { if (_started) return; _started = true; RuntimeRelease.Publish(_server); _loop = RunAsync(); }
     public void RequestAnnouncement() { if (_signal.CurrentCount == 0) try { _signal.Release(); } catch (SemaphoreFullException) { } }
     private async Task RunAsync()
     {

@@ -5,7 +5,7 @@ Have an idea for a new trigger, playback feature, hardware integration, or a bet
 For code contributions:
 
 1. Create a branch for a focused change.
-2. Follow [BUILDING.md](BUILDING.md). Local builds do not deploy to OneDrive by default.
+2. Follow [BUILDING.md](BUILDING.md). Local builds do not publish to the LAN share. Production releases are built and verified with Release.cmd from committed GitHub main.
 3. Run the relevant executable test harnesses and report which checks passed. Mention hardware or fixtures needed to reproduce your results.
 4. Submit a pull request explaining the behavior change and how you verified it.
 

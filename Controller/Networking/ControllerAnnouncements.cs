@@ -23,7 +23,7 @@ internal sealed class ControllerAnnouncements(Func<ControllerOptions> options, A
             Roles=RoleCatalog.Names(PlaylistRoles.Names(current.Playlists).Concat(assignedRoles?.Invoke() ?? [])) };
     }
     public int Port => _server.Port == 0 ? options().DefinitionsPort : _server.Port;
-    public void Start() { _started=true; Publish(); _server.Publish(_media.Bytes, _media.Revision, "/media"); _signal.Wait(0); _announcing=Task.Run(AnnounceAsync); }
+    public void Start() { _started=true; RuntimeRelease.Publish(_server); Publish(); _server.Publish(_media.Bytes, _media.Revision, "/media"); _signal.Wait(0); _announcing=Task.Run(AnnounceAsync); }
     internal void RefreshMedia()
     {
         var root = mediaDirectory?.Invoke() ?? PhotoBooth.Configuration.ApplicationPaths.Media("Controller");

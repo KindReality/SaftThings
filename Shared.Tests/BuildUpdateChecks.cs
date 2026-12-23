@@ -1,12 +1,64 @@
 using System.Diagnostics;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text.Json;
+using PhotoBooth.Networking;
 using PhotoBooth.Updates;
 
 internal static class BuildUpdateChecks
 {
+    public static async Task RunReleaseIdentity(string application)
+    {
+        var assembly = typeof(BuildUpdatePackage).Assembly;
+        var directory = Path.Combine(Path.GetTempPath(), "ReleaseIdentity-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var previous = Environment.GetEnvironmentVariable(LocalTestNetwork.Variable);
+        try
+        {
+            var manifestPath = Path.Combine(directory, BuildUpdatePackage.ManifestName);
+            byte[] manifest = [0xef, 0xbb, 0xbf, 65, 13, 10];
+            File.WriteAllBytes(manifestPath, manifest);
+            var release = RuntimeRelease.Capture(assembly, directory);
+            if (release.Application != application || release.Hostname != Environment.MachineName ||
+                release.ProcessId != Environment.ProcessId || release.ProcessStartedUtc is null ||
+                release.ManifestSha256 != Convert.ToHexString(SHA256.HashData(manifest)))
+                throw new Exception("Running release identity must use its own assembly, process, and exact manifest bytes.");
+            if (RuntimeRelease.SourceCommit("1.0.0+" + new string('A', 40)) != new string('a', 40) ||
+                RuntimeRelease.SourceCommit("1.0.0") is not null || RuntimeRelease.SourceCommit("1.0.0+abc") is not null)
+                throw new Exception("Release identity must report a full commit or unknown.");
+            File.Delete(manifestPath);
+            if (RuntimeRelease.Capture(assembly, directory).ManifestSha256 is not null)
+                throw new Exception("A missing local manifest must report unknown without preventing startup.");
+
+            Environment.SetEnvironmentVariable(LocalTestNetwork.Variable, "127.0.0.1");
+            await using var server = new SnapshotHttpServer();
+            byte[] existing = [123, 125];
+            server.Publish(existing, "inventory-revision");
+            RuntimeRelease.Publish(server);
+            server.Bind(0);
+            using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
+            var url = $"http://127.0.0.1:{server.Port}";
+            var before = await http.GetByteArrayAsync(url + RuntimeRelease.Route);
+            var reported = JsonSerializer.Deserialize<RuntimeRelease>(before, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            if (reported is null || reported.Application != application || reported.ProcessId != Environment.ProcessId ||
+                reported.InformationalVersion != release.InformationalVersion || reported.Commit != release.Commit)
+                throw new Exception("The release endpoint must identify the executing application assembly.");
+            RuntimeRelease.Publish(server);
+            if (!(await http.GetByteArrayAsync(url + RuntimeRelease.Route)).SequenceEqual(before) ||
+                !(await http.GetByteArrayAsync(url + "/inventory")).SequenceEqual(existing))
+                throw new Exception("The release snapshot must remain stable without replacing existing routes.");
+            Console.WriteLine($"PASS: {application} immutable runtime release endpoint, exact manifest hash, and missing-manifest compatibility.");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(LocalTestNetwork.Variable, previous);
+            Directory.Delete(directory, true);
+        }
+    }
+
     public static async Task Run(string application)
     {
-        var project = application == "Controller" ? "Controller" : "Experience";
-        var package = Path.GetFullPath(Path.Combine(project, "bin", "Release", "net9.0-windows"));
+        var package = Path.GetFullPath(Path.Combine("artifacts", "preview", application));
         BuildUpdatePackage.Verify(package, application, File.ReadAllText(Path.Combine(package, BuildUpdatePackage.ManifestName)));
         var directory = Path.Combine(Path.GetTempPath(), "BuildUpdate-" + Guid.NewGuid().ToString("N"));
         var source = Path.Combine(directory, "source & user's files");

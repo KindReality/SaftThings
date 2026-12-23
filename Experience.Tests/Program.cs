@@ -9,6 +9,7 @@ internal static class TestSuites
         if (arguments.Length == 2 && arguments[0] == "--home-assistant-connect") { await HomeAssistantBackgroundChecks.Connect(arguments[1]); return; }
         if (arguments.SequenceEqual(["--capture"])) { await CaptureChecks.Run(); return; }
         if (arguments.SequenceEqual(["--streaming-catalog"])) { StreamingCatalogChecks.Run(); return; }
+        if (arguments.SequenceEqual(["--release-info"])) { await BuildUpdateChecks.RunReleaseIdentity("Experience"); return; }
         if (arguments.SequenceEqual(["--capture-host-live"])) { await CaptureChecks.HostLive(); return; }
         if (arguments.SequenceEqual(["--capture-live"])) { await CaptureChecks.Live(); return; }
         if (arguments.SequenceEqual(["--capture-synthetic"])) { await CaptureChecks.Live(fake: true); return; }

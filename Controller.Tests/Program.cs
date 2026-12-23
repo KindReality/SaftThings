@@ -63,6 +63,7 @@ internal static class Program
             else if (args.SequenceEqual(["--preview-playback"])) PerspectivePreviewPlaybackChecks.Run().GetAwaiter().GetResult();
             else if (args.SequenceEqual(["--perspectives"])) PerspectiveEditorChecks.Run().GetAwaiter().GetResult();
             else if (args.SequenceEqual(["--updates"])) BuildUpdateChecks.Run("Controller").GetAwaiter().GetResult();
+            else if (args.SequenceEqual(["--release-info"])) BuildUpdateChecks.RunReleaseIdentity("Controller").GetAwaiter().GetResult();
             else if (args.SequenceEqual(["--window-startup"])) StartupWindowChecks.Run();
             else if (args.Contains("--window")) Window();
             else if (args.Contains("--host")) HostAsync().GetAwaiter().GetResult();
