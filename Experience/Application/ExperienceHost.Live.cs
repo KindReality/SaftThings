@@ -126,7 +126,10 @@ internal sealed partial class ExperienceHost
         if (_liveItemId != null && _liveItemId != parts[0] && _livePhase != "ended")
         {
             await ReadLiveSpotifyStateAsync(spotify, token);
-            if (_livePhase != "ended") return;
+            // A recovered single-track session may report a stopped recording
+            // at position zero. A new queue item can proceed only after another
+            // provider read confirms there is no actively playing song.
+            if (_livePhase != "ended" && !(_livePhase == "paused" && _livePosition is <= 1)) return;
         }
         var track = await spotify.LiveTrackAsync(parts[1], token);
         if (await RecoverLiveSpotifyAsync(parts[0], track, false, spotify, token)) return;
