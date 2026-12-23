@@ -17,7 +17,7 @@ internal interface ISpotifyPlaybackClient
     Task<SpotifyPlayback?> ReadAsync(CancellationToken cancellation);
 }
 
-internal sealed record SpotifyDestination(string? Id, string Name, bool Active, bool Restricted, int? Volume = null)
+internal sealed record SpotifyDestination(string? Id, string Name, bool Active, bool Restricted, int? Volume = null, string? Type = null)
 {
     internal string? Key => Id is null ? null : Convert.ToHexString(
         System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Id)))[..16];
@@ -46,7 +46,8 @@ internal sealed partial class SpotifyPlaybackClient(HttpClient http, SpotifyAuth
             device.GetProperty("is_active").GetBoolean(), device.GetProperty("is_restricted").GetBoolean(),
             device.TryGetProperty("supports_volume", out var supported) && supported.ValueKind == JsonValueKind.True &&
             device.TryGetProperty("volume_percent", out var volume) && volume.ValueKind == JsonValueKind.Number && volume.TryGetInt32(out var percent) && percent is >= 0 and <= 100
-                ? percent : null)).ToArray();
+                ? percent : null,
+            device.TryGetProperty("type", out var type) ? type.GetString() : null)).ToArray();
         if (volumeAction is not null)
         {
             var active = destinations.FirstOrDefault(device => device.Active && !device.Restricted && device.Id is not null && device.Volume.HasValue);
@@ -83,29 +84,31 @@ internal sealed partial class SpotifyPlaybackClient(HttpClient http, SpotifyAuth
         return new(await ParseAsync(playback, cancellation).ConfigureAwait(false), destinations, canTransfer);
     }
 
-    internal async Task<SpotifyPlayback> ActivateLocalDeviceAsync(string host, CancellationToken cancellation)
+    internal async Task<SpotifyPlayback> ActivateLocalDeviceAsync(string host, CancellationToken cancellation, bool requireComputer = false)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(TimeSpan.FromSeconds(12));
         var token = deadline.Token;
         var transferRequested = false;
         bool IsLocalActive(SpotifyPlayback player) => player.DeviceActive && !player.DeviceRestricted && player.DeviceId is not null &&
-            string.Equals(player.DeviceName, host, StringComparison.OrdinalIgnoreCase);
+            string.Equals(player.DeviceName, host, StringComparison.OrdinalIgnoreCase) &&
+            (!requireComputer || string.Equals(player.DeviceType, "Computer", StringComparison.OrdinalIgnoreCase));
         try
         {
             while (true)
             {
                 var controls = await ControlsAsync(null, token).ConfigureAwait(false);
                 var player = controls.Playback;
-                if (IsLocalActive(player)) return player;
                 var local = controls.Destinations.Where(device => device.Id is not null && !device.Restricted &&
-                    string.Equals(device.Name, host, StringComparison.OrdinalIgnoreCase)).ToArray();
+                    string.Equals(device.Name, host, StringComparison.OrdinalIgnoreCase) &&
+                    (!requireComputer || string.Equals(device.Type, "Computer", StringComparison.OrdinalIgnoreCase))).ToArray();
                 if (local.Length > 1) throw new InvalidOperationException($"Multiple Spotify destinations match {host}. Choose a destination.");
+                if (IsLocalActive(player) && (!requireComputer || local.Length == 1 && local[0].Id == player.DeviceId)) return player;
                 if (!transferRequested && local.Length == 1)
                 {
                     var transferred = await ControlsAsync(local[0].Key, token).ConfigureAwait(false);
                     transferRequested = true;
-                    if (IsLocalActive(transferred.Playback)) return transferred.Playback;
+                    if (IsLocalActive(transferred.Playback) && (!requireComputer || transferred.Playback.DeviceId == local[0].Id)) return transferred.Playback;
                 }
                 await Task.Delay(500, token).ConfigureAwait(false);
             }

@@ -67,10 +67,10 @@ internal sealed partial class SpotifyPlaybackClient
         throw new InvalidOperationException("Could not find a playable song in the fallback playlist.");
     }
 
-    internal async Task<SpotifyPlayback> PlayLiveTrackAsync(string id, string host, CancellationToken token)
+    internal async Task<SpotifyPlayback> PlayLiveTrackAsync(string id, string host, CancellationToken token, double positionSeconds = 0)
     {
         if (!IsSpotifyId(id)) throw new ArgumentException("Invalid Spotify track ID.");
-        var player = await ActivateLocalDeviceAsync(host, token);
+        var player = await ActivateLocalDeviceAsync(host, token, requireComputer: true);
         var session = await ConnectedAsync(token);
         var device = Uri.EscapeDataString(player.DeviceId!);
         if (player.Repeat is not "off")
@@ -84,12 +84,13 @@ internal sealed partial class SpotifyPlaybackClient
             RequireSuccess(shuffle);
         }
         using (var response = await SendSpotifyAsync(session, HttpMethod.Put, "/me/player/play?device_id=" + device,
-            JsonSerializer.Serialize(new { uris = new[] { "spotify:track:" + id }, position_ms = 0 }), token)) RequireSuccess(response);
+            JsonSerializer.Serialize(new { uris = new[] { "spotify:track:" + id }, position_ms = (int)Math.Round(Math.Clamp(positionSeconds, 0, 86400) * 1000) }), token)) RequireSuccess(response);
         for (var check = 0; check < 10; check++)
         {
             if (check > 0) await Task.Delay(500, token);
             var current = await ReadAsync(token);
             if (current?.Playing == true && current.DeviceId == player.DeviceId &&
+                string.Equals(current.DeviceName, host, StringComparison.OrdinalIgnoreCase) &&
                 (current.ItemId == "spotify:track:" + id || current.ItemId == id)) return current;
         }
         throw new InvalidOperationException("Spotify did not confirm the requested song.");
@@ -100,6 +101,7 @@ internal sealed partial class SpotifyPlaybackClient
         var player = await ReadAsync(token);
         if (player?.Playing != true || !player.DeviceActive || player.DeviceRestricted || player.DeviceId is null ||
             !string.Equals(player.DeviceName, host, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(player.DeviceType, "Computer", StringComparison.OrdinalIgnoreCase) ||
             (onlyTrack is not null && player.ItemId != onlyTrack && player.ItemId != "spotify:track:" + onlyTrack)) return;
         var session = await ConnectedAsync(token);
         using var response = await SendSpotifyAsync(session, HttpMethod.Put,

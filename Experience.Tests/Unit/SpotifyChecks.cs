@@ -136,6 +136,22 @@ internal static class SpotifyChecks
             Check(local.DeviceName == "BETA" && local.DeviceActive && handler.Calls == firstRequest + 5,
                 "Local activation is host-aware and returns the confirmed Connect destination without waiting for another poll.");
 
+            // Live never selects an identically named speaker or phone; it must
+            // find and verify Beta's actual computer Connect device.
+            const string liveDevices = """{"devices":[{"id":"speaker","name":"BETA","type":"Speaker","is_active":true,"is_restricted":false},{"id":"beta","name":"BETA","type":"Computer","is_active":false,"is_restricted":false}]}""";
+            handler.Replies.Enqueue(_ => Json(liveDevices));
+            handler.Replies.Enqueue(_ => Json("""{"device":{"id":"speaker","name":"BETA","type":"Speaker","is_active":true}}"""));
+            handler.Replies.Enqueue(_ => Json(liveDevices));
+            handler.Replies.Enqueue(request =>
+            {
+                using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+                Check(body.RootElement.GetProperty("device_ids")[0].GetString() == "beta", "Live transfers to the Beta computer only.");
+                return new(HttpStatusCode.NoContent);
+            });
+            handler.Replies.Enqueue(_ => Json("""{"device":{"id":"beta","name":"BETA","type":"Computer","is_active":true}}"""));
+            var liveDevice = await client.ActivateLocalDeviceAsync("BETA", default, requireComputer: true);
+            Check(liveDevice.DeviceId == "beta" && liveDevice.DeviceType == "Computer", "Live verifies the Beta computer identity.");
+
             firstRequest = handler.Calls;
             handler.Replies.Enqueue(_ => Json("""{"shuffle_state":false,"device":{"id":"speaker","is_active":true},"actions":{"disallows":{"toggling_shuffle":true}}}"""));
             handler.Replies.Enqueue(_ => new(HttpStatusCode.NoContent));
