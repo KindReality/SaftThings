@@ -14,6 +14,7 @@ internal sealed partial class ExperienceHost
     private readonly YouTubeMusicLookup _liveVideos = new();
     private string? _liveItemId, _liveDisplay, _liveVideoRequest, _liveProvider, _liveDeviceId;
     private string? _liveVideoAttempt;
+    private string? _liveConfirmedTrackId;
     private bool _liveVideoVisible, _liveSpotifyWindowFallback;
     private LiveTrack? _liveTrack;
     private string _livePhase = "idle";
@@ -68,6 +69,8 @@ internal sealed partial class ExperienceHost
                     {
                         var controls = await spotify.ControlsAsync(null, token);
                         result = new { deviceName = controls.Playback.DeviceName, playing = controls.Playback.Playing,
+                            trackId = SpotifyPlayback.TrackId(controls.Playback.ItemId), linkedFromId = controls.Playback.LinkedFromId,
+                            isrc = controls.Playback.Isrc, positionSeconds = controls.Playback.PositionSeconds,
                             devices = controls.Destinations.Select(device => new { device.Name, device.Active, device.Restricted, device.Type, device.Volume }),
                             betaAvailable = controls.Destinations.Count(device => device.Id is not null && !device.Restricted &&
                                 string.Equals(device.Name, LivePlaybackHost, StringComparison.OrdinalIgnoreCase) &&
@@ -129,10 +132,11 @@ internal sealed partial class ExperienceHost
             if (destinations.Length == 1 && playback.Playing == true && playback.DeviceActive && !playback.DeviceRestricted &&
                 playback.DeviceId == destinations[0].Id && string.Equals(playback.DeviceName, LivePlaybackHost, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(playback.DeviceType, "Computer", StringComparison.OrdinalIgnoreCase) &&
-                (SpotifyTrackId(playback.ItemId) == track.Id || playback.ItemId == track.Id))
+                await spotify.VerifyLiveRecordingAsync(track, playback, token) is { } confirmed)
             {
                 _liveItemId = parts[0]; _liveTrack = track; _liveProvider = "spotify";
-                _liveDeviceId = playback.DeviceId; _livePosition = playback.PositionSeconds;
+                _liveDeviceId = confirmed.DeviceId; _livePosition = confirmed.PositionSeconds;
+                _liveConfirmedTrackId = SpotifyPlayback.TrackId(confirmed.ItemId);
                 _livePhase = "playing";
                 return;
             }
@@ -150,8 +154,9 @@ internal sealed partial class ExperienceHost
     {
         try
         {
-            var confirmed = await spotify.PlayLiveTrackAsync(track.Id, LivePlaybackHost, token, position);
+            var confirmed = await spotify.PlayLiveTrackAsync(track, LivePlaybackHost, token, position);
             _liveDeviceId = confirmed.DeviceId;
+            _liveConfirmedTrackId = SpotifyPlayback.TrackId(confirmed.ItemId);
             _livePosition = confirmed.PositionSeconds ?? position;
             _livePhase = "playing";
         }
@@ -173,19 +178,31 @@ internal sealed partial class ExperienceHost
 
     private async Task<object> ReadLiveSpotifyStateAsync(SpotifyPlaybackClient spotify, CancellationToken token)
     {
-        string? actualDevice = null;
+        string? actualDevice = null, actualTrackId = null, actualLinkedFromId = null, actualIsrc = null;
         if (_liveTrack is { } track && _livePhase is "playing" or "paused" or "moved")
         {
             var playback = await spotify.ReadAsync(token);
             actualDevice = playback?.DeviceName;
+            actualTrackId = SpotifyPlayback.TrackId(playback?.ItemId);
+            actualLinkedFromId = playback?.LinkedFromId;
+            actualIsrc = playback?.Isrc;
             bool correctDevice = playback?.DeviceActive == true && !playback.DeviceRestricted && playback.DeviceId is not null &&
                 string.Equals(playback.DeviceName, LivePlaybackHost, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(playback.DeviceType, "Computer", StringComparison.OrdinalIgnoreCase) &&
                 (_liveDeviceId is null || playback.DeviceId == _liveDeviceId);
-            bool correctTrack = SpotifyTrackId(playback?.ItemId) == track.Id || playback?.ItemId == track.Id;
+            bool correctTrack = track.Matches(playback, _liveConfirmedTrackId);
+            if (correctDevice && !correctTrack && _livePhase == "moved" &&
+                await spotify.VerifyLiveRecordingAsync(track, playback!, token) is { } recovered)
+            {
+                playback = recovered;
+                correctTrack = true;
+                actualLinkedFromId = recovered.LinkedFromId;
+                actualIsrc = recovered.Isrc;
+            }
             if (correctDevice && correctTrack)
             {
                 _liveDeviceId = playback!.DeviceId;
+                _liveConfirmedTrackId = actualTrackId;
                 var previous = _livePosition;
                 _livePosition = playback.PositionSeconds;
                 var wrapped = previous >= track.DurationSeconds - 12 && _livePosition < 3;
@@ -199,6 +216,7 @@ internal sealed partial class ExperienceHost
         }
         return new { itemId = _liveItemId, track = _liveTrack, provider = _liveProvider, phase = _livePhase,
             positionSeconds = _livePosition, deviceName = actualDevice, expectedDevice = LivePlaybackHost,
+            actualTrackId, actualLinkedFromId, actualIsrc, confirmedTrackId = _liveConfirmedTrackId,
             deviceVerified = (_livePhase is "playing" or "paused" && string.Equals(actualDevice, LivePlaybackHost, StringComparison.OrdinalIgnoreCase)) ||
                 (_livePhase == "ended" && _liveDeviceId is not null),
             youtubeLookupConfigured = YouTubeDataApiKey.Read() is not null };
@@ -206,9 +224,10 @@ internal sealed partial class ExperienceHost
 
     private async Task StopLiveSpotifyAsync(SpotifyPlaybackClient spotify, CancellationToken token)
     {
-        if (_liveProvider == "spotify")
-            await spotify.PauseLiveLocalAsync(LivePlaybackHost, _livePhase == "ended" ? null : _liveTrack?.Id, token);
+        if (_liveProvider == "spotify" && _liveTrack is { } track && _liveDeviceId is { } deviceId)
+            await spotify.PauseLiveLocalAsync(LivePlaybackHost, track, token, _liveConfirmedTrackId, deviceId);
         _liveItemId = _liveProvider = _liveDeviceId = null;
+        _liveConfirmedTrackId = null;
         _liveTrack = null;
         _livePhase = "idle";
         _livePosition = null;

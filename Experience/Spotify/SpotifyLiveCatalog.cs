@@ -3,7 +3,18 @@ using System.Text.Json;
 
 namespace Experience;
 
-internal sealed record LiveTrack(string Id, string Title, string Artist, string Album, string? Artwork, double DurationSeconds);
+internal sealed record LiveTrack(string Id, string Title, string Artist, string Album, string? Artwork, double DurationSeconds,
+    string? LinkedFromId = null, string? Isrc = null)
+{
+    internal bool Matches(SpotifyPlayback? playback, string? confirmedTrackId = null)
+    {
+        if (playback is null || playback.Type is not (null or "track") || SpotifyPlayback.TrackId(playback.ItemId) is not { } actual)
+            return false;
+        bool Known(string id) => id == Id || id == LinkedFromId || id == confirmedTrackId;
+        return Known(actual) || playback.LinkedFromId is { } linked && Known(linked) ||
+            Isrc is not null && string.Equals(Isrc, playback.Isrc, StringComparison.OrdinalIgnoreCase);
+    }
+}
 internal sealed record LiveSearchPage(LiveTrack[] Tracks, string[] Artists, string[] Albums, int? Next);
 
 internal sealed partial class SpotifyPlaybackClient
@@ -67,8 +78,9 @@ internal sealed partial class SpotifyPlaybackClient
         throw new InvalidOperationException("Could not find a playable song in the fallback playlist.");
     }
 
-    internal async Task<SpotifyPlayback> PlayLiveTrackAsync(string id, string host, CancellationToken token, double positionSeconds = 0)
+    internal async Task<SpotifyPlayback> PlayLiveTrackAsync(LiveTrack track, string host, CancellationToken token, double positionSeconds = 0)
     {
+        var id = track.Id;
         if (!IsSpotifyId(id)) throw new ArgumentException("Invalid Spotify track ID.");
         var player = await ActivateLocalDeviceAsync(host, token, requireComputer: true);
         var session = await ConnectedAsync(token);
@@ -85,24 +97,48 @@ internal sealed partial class SpotifyPlaybackClient
         }
         using (var response = await SendSpotifyAsync(session, HttpMethod.Put, "/me/player/play?device_id=" + device,
             JsonSerializer.Serialize(new { uris = new[] { "spotify:track:" + id }, position_ms = (int)Math.Round(Math.Clamp(positionSeconds, 0, 86400) * 1000) }), token)) RequireSuccess(response);
+        string? checkedTrack = null;
         for (var check = 0; check < 10; check++)
         {
             if (check > 0) await Task.Delay(500, token);
             var current = await ReadAsync(token);
-            if (current?.Playing == true && current.DeviceId == player.DeviceId &&
-                string.Equals(current.DeviceName, host, StringComparison.OrdinalIgnoreCase) &&
-                (current.ItemId == "spotify:track:" + id || current.ItemId == id)) return current;
+            if (current?.Playing != true || current.DeviceId != player.DeviceId || !current.DeviceActive || current.DeviceRestricted ||
+                !string.Equals(current.DeviceName, host, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(current.DeviceType, "Computer", StringComparison.OrdinalIgnoreCase)) continue;
+            if (track.Matches(current)) return current;
+            var actualId = SpotifyPlayback.TrackId(current.ItemId);
+            if (actualId is null || actualId == checkedTrack) continue;
+            checkedTrack = actualId;
+            if (await VerifyLiveRecordingAsync(track, current, token) is { } confirmed) return confirmed;
         }
         throw new InvalidOperationException("Spotify did not confirm the requested song.");
     }
 
-    internal async Task PauseLiveLocalAsync(string host, string? onlyTrack, CancellationToken token)
+    // Player state can omit the external recording identifier. Resolve the actual
+    // catalog track once and verify the returned identity before trusting its ISRC.
+    internal async Task<SpotifyPlayback?> VerifyLiveRecordingAsync(LiveTrack track, SpotifyPlayback playback, CancellationToken token)
+    {
+        if (track.Matches(playback)) return playback;
+        if (playback.Type is not (null or "track") || SpotifyPlayback.TrackId(playback.ItemId) is not { } actualId ||
+            playback.Isrc is not null && track.Isrc is not null) return null;
+        LiveTrack actual;
+        try { actual = await LiveTrackAsync(actualId, token); }
+        catch (InvalidOperationException) { return null; }
+        catch (SpotifyApiException ex) when (ex.Status is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.BadRequest) { return null; }
+        if (actual.Id != actualId && actual.LinkedFromId != actualId) return null;
+        var enriched = playback with { Isrc = playback.Isrc ?? actual.Isrc, LinkedFromId = playback.LinkedFromId ?? actual.LinkedFromId };
+        return track.Matches(enriched) || track.Matches(enriched with { ItemId = actual.Id }) ? enriched : null;
+    }
+
+    internal async Task PauseLiveLocalAsync(string host, LiveTrack? onlyTrack, CancellationToken token,
+        string? confirmedTrackId = null, string? confirmedDeviceId = null)
     {
         var player = await ReadAsync(token);
         if (player?.Playing != true || !player.DeviceActive || player.DeviceRestricted || player.DeviceId is null ||
             !string.Equals(player.DeviceName, host, StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(player.DeviceType, "Computer", StringComparison.OrdinalIgnoreCase) ||
-            (onlyTrack is not null && player.ItemId != onlyTrack && player.ItemId != "spotify:track:" + onlyTrack)) return;
+            (confirmedDeviceId is not null && player.DeviceId != confirmedDeviceId) ||
+            (onlyTrack is not null && !onlyTrack.Matches(player, confirmedTrackId))) return;
         var session = await ConnectedAsync(token);
         using var response = await SendSpotifyAsync(session, HttpMethod.Put,
             "/me/player/pause?device_id=" + Uri.EscapeDataString(player.DeviceId), null, token);
@@ -131,7 +167,10 @@ internal sealed partial class SpotifyPlaybackClient
         var images = Field(album, "images");
         var art = images.ValueKind == JsonValueKind.Array ? Text(images.EnumerateArray().FirstOrDefault(), "url") : "";
         var duration = Field(item, "duration_ms");
+        var linked = Field(item, "linked_from");
         return new(id, title, artist, Text(album, "name"), art.Length > 0 ? art : null,
-            duration.ValueKind == JsonValueKind.Number ? duration.GetDouble() / 1000 : 0);
+            duration.ValueKind == JsonValueKind.Number ? duration.GetDouble() / 1000 : 0,
+            SpotifyPlayback.TrackId(Text(linked, "id")) ?? SpotifyPlayback.TrackId(Text(linked, "uri")),
+            SpotifyPlayback.RecordingCode(Text(Field(item, "external_ids"), "isrc")));
     }
 }

@@ -10,6 +10,8 @@ internal sealed record SpotifyPlayback
     public bool Playing { get; init; }
     public string? Type { get; init; }
     public string? ItemId { get; init; }
+    public string? LinkedFromId { get; init; }
+    public string? Isrc { get; init; }
     public string? Title { get; init; }
     public string? Artist { get; init; }
     public string? Album { get; init; }
@@ -28,6 +30,16 @@ internal sealed record SpotifyPlayback
 
     internal bool SameSelection(SpotifyPlayback other) => this with { PositionSeconds = null } == other with { PositionSeconds = null };
 
+    internal static string? TrackId(string? value)
+    {
+        if (value?.StartsWith("spotify:track:", StringComparison.Ordinal) == true) value = value[14..];
+        return value is { Length: 22 } && value.All(char.IsAsciiLetterOrDigit) ? value : null;
+    }
+
+    internal static string? RecordingCode(string? value) => value is { Length: 12 } &&
+        value.Take(2).All(char.IsAsciiLetter) && value.Skip(2).Take(3).All(char.IsAsciiLetterOrDigit) &&
+        value.Skip(5).All(char.IsAsciiDigit) ? value.ToUpperInvariant() : null;
+
     internal static SpotifyPlayback Parse(JsonElement root)
     {
         static JsonElement Field(JsonElement value, string name) => value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var field) ? field : default;
@@ -45,7 +57,9 @@ internal sealed record SpotifyPlayback
         return new()
         {
             Playing = Flag(root, "is_playing"), Type = Text(root, "currently_playing_type"),
-            ItemId = Text(item, "uri") ?? Text(item, "id"), Title = Text(item, "name"), Artist = artist,
+            ItemId = Text(item, "uri") ?? Text(item, "id"),
+            LinkedFromId = TrackId(Text(Field(item, "linked_from"), "id") ?? Text(Field(item, "linked_from"), "uri")),
+            Isrc = RecordingCode(Text(Field(item, "external_ids"), "isrc")), Title = Text(item, "name"), Artist = artist,
             Artwork = artwork, Shuffle = Field(root, "shuffle_state").ValueKind switch
             {
                 JsonValueKind.True => true, JsonValueKind.False => false, _ => null

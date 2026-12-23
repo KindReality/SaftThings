@@ -34,6 +34,7 @@ internal static class SpotifyChecks
             "Official HD music videos are eligible for watch-page playback.");
         Check(!YouTubeMusicLookup.Matches(musicVideoTrack, "White Town - Your Woman (Official Video)", "Unofficial upload"),
             "An unofficial upload is not preferred as a music visual.");
+        await RecordingChecks();
         await ClientChecks();
         await MonitorChecks();
         var blocking = new BlockingClient();
@@ -42,6 +43,83 @@ internal static class SpotifyChecks
         await blocking.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
         await worker.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
         Check(blocking.Cancelled, "Disposing the real monitoring worker cancels an in-flight lookup promptly.");
+    }
+
+    private static async Task RecordingChecks()
+    {
+        const string original = "4ACxa9buEUnOdYEoPcnMpi", actual = "3UBItNVbFQiVC5hBQlBvnr", unrelated = "0123456789012345678901";
+        const string isrc = "GBABC9700001";
+        string Catalog(string id, string? recording, string? linked = null) => JsonSerializer.Serialize(new
+        {
+            id, name = "Your Woman", type = "track", duration_ms = 259893,
+            external_ids = new { isrc = recording }, linked_from = new { id = linked }
+        });
+        string Player(string id, string? recording, string? linked = null, string deviceId = "beta", string deviceType = "Computer") => JsonSerializer.Serialize(new
+        {
+            is_playing = true, currently_playing_type = "track", progress_ms = 17000, repeat_state = "off", shuffle_state = false,
+            item = new { uri = "spotify:track:" + id, name = "Your Woman", external_ids = new { isrc = recording }, linked_from = new { id = linked } },
+            device = new { id = deviceId, name = "BETA", type = deviceType, is_active = true, is_restricted = false }
+        });
+        using var selectedJson = JsonDocument.Parse(Catalog(original, isrc));
+        var selected = SpotifyPlaybackClient.ParseLiveTrack(selectedJson.RootElement)!;
+        using var relinked = JsonDocument.Parse(Player(actual, null, original));
+        using var sameRecording = JsonDocument.Parse(Player(actual, isrc.ToLowerInvariant()));
+        using var otherRecording = JsonDocument.Parse(Player(unrelated, "GBABC9700002"));
+        using var noRecording = JsonDocument.Parse(Player(unrelated, null));
+        Check(selected.Matches(SpotifyPlayback.Parse(relinked.RootElement)), "Spotify's linked_from confirms an alternative market track ID.");
+        Check(selected.Matches(SpotifyPlayback.Parse(sameRecording.RootElement)), "A verified matching ISRC confirms the same recording across catalog IDs.");
+        Check(!selected.Matches(SpotifyPlayback.Parse(otherRecording.RootElement)) && !selected.Matches(SpotifyPlayback.Parse(noRecording.RootElement)),
+            "Identical song titles without verified recording identity are never enough to claim ownership.");
+        using var relinkedCatalog = JsonDocument.Parse(Catalog(actual, null, original));
+        using var originalPlayer = JsonDocument.Parse(Player(original, null));
+        Check(SpotifyPlaybackClient.ParseLiveTrack(relinkedCatalog.RootElement)!.Matches(SpotifyPlayback.Parse(originalPlayer.RootElement)),
+            "A catalog result relinked from the original ID matches that original playing ID.");
+
+        var directory = Path.Combine(Path.GetTempPath(), "SpotifyRecordingChecks-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var store = new SpotifyAuthorizationStore(Path.Combine(directory, "authorization.dat"));
+            await store.SaveAsync(new SpotifyAuthorization(new string('a', 32), "test-access", "test-refresh", DateTimeOffset.UtcNow.AddHours(1),
+                "user-read-playback-state user-modify-playback-state"), default);
+            var handler = new Handler(); using var http = new HttpClient(handler);
+            var client = new SpotifyPlaybackClient(http, store);
+            handler.Replies.Enqueue(_ => Json("""{"devices":[{"id":"beta","name":"BETA","type":"Computer","is_active":true,"is_restricted":false}]}"""));
+            handler.Replies.Enqueue(_ => Json(Player(unrelated, "GBABC9700002")));
+            handler.Replies.Enqueue(request =>
+            {
+                Check(request.Method == HttpMethod.Put && request.RequestUri!.PathAndQuery == "/v1/me/player/play?device_id=beta",
+                    "Live sends one play request to its verified Beta device.");
+                return new(HttpStatusCode.NoContent);
+            });
+            handler.Replies.Enqueue(_ => Json(Player(actual, null)));
+            handler.Replies.Enqueue(request =>
+            {
+                Check(request.RequestUri!.PathAndQuery == "/v1/tracks/" + actual, "Missing playback ISRC is verified from the actual Spotify catalog ID.");
+                return Json(Catalog(actual, isrc));
+            });
+            var confirmed = await client.PlayLiveTrackAsync(selected, "BETA", default);
+            Check(SpotifyPlayback.TrackId(confirmed.ItemId) == actual && confirmed.Isrc == isrc && confirmed.PositionSeconds == 17,
+                "Relinked playback is confirmed on the first successful readback without replaying the recording.");
+            handler.Replies.Enqueue(_ => Json(Player(actual, null)));
+            handler.Replies.Enqueue(request =>
+            {
+                Check(request.Method == HttpMethod.Put && request.RequestUri!.PathAndQuery == "/v1/me/player/pause?device_id=beta",
+                    "Stopping Live pauses its verified owned recording even when subsequent playback omits ISRC.");
+                return new(HttpStatusCode.NoContent);
+            });
+            await client.PauseLiveLocalAsync("BETA", selected, default, actual, "beta");
+            var calls = handler.Calls;
+            handler.Replies.Enqueue(_ => Json(Player(unrelated, "GBABC9700002")));
+            await client.PauseLiveLocalAsync("BETA", selected, default, actual, "beta");
+            handler.Replies.Enqueue(_ => Json(Player(actual, isrc, deviceId: "different")));
+            await client.PauseLiveLocalAsync("BETA", selected, default, actual, "beta");
+            handler.Replies.Enqueue(_ => Json(Player(actual, isrc, deviceType: "Speaker")));
+            await client.PauseLiveLocalAsync("BETA", selected, default, actual, "beta");
+            Check(handler.Calls == calls + 3 && handler.Methods.TakeLast(3).All(method => method == "GET"),
+                "A different recording, changed device identity, or non-computer destination is not paused by Live cleanup.");
+        }
+        finally { Directory.Delete(directory, true); }
     }
 
     private static SpotifyPlayback Track()
