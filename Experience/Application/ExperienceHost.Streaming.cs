@@ -7,6 +7,8 @@ internal sealed partial class ExperienceHost
 {
     private StreamingManager? _streaming;
     private readonly SpotifyApplication _spotifyApplication = new();
+    private readonly SpotifyOutputRecovery _spotifyOutputRecovery = new(LivePlaybackHost);
+    private bool _checkingSpotifyOutput;
     private nint _selectedSpotifyWindow;
     private string? _spotifyDisplay;
     private string? _spotifySessionDisplay;
@@ -25,6 +27,36 @@ internal sealed partial class ExperienceHost
             YieldSpotifyDisplay(SpotifyApplication.WindowReady(_selectedSpotifyWindow)
                 ? System.Windows.Forms.Screen.FromHandle(_selectedSpotifyWindow).DeviceName
                 : null);
+        CheckSpotifyOutput();
+    }
+
+    private void CheckSpotifyOutput()
+    {
+        if (_checkingSpotifyOutput || !IsLivePresentationHost || _standby || _liveItemId is not null ||
+            _spotifySessionDisplay is null ||
+            _spotifyOutputRecovery.Observe(_spotify.Current, DateTimeOffset.UtcNow) is not { } track) return;
+        _checkingSpotifyOutput = true;
+        _tasks.Run(async token =>
+        {
+            try
+            {
+                await _spotifyViewGate.WaitAsync(token);
+                try
+                {
+                    if (_standby || _liveItemId is not null || _spotifySessionDisplay is null ||
+                        !_spotifyOutputRecovery.Owns(track)) return;
+                    if (await LiveSpotify().RestoreLiveDestinationAsync(track, track.Id, null, LivePlaybackHost, token,
+                        requirePlayingOnNonComputer: true) is not null)
+                        PhotoBooth.Diagnostics.Telemetry.Info("SpotifyOutputRecoverySubmitted", new { Host = LivePlaybackHost });
+                }
+                finally { _spotifyViewGate.Release(); }
+            }
+            catch (SpotifyApiException ex) when (ex.RetryAfter is { } retry)
+            {
+                _spotifyOutputRecovery.BackOff(DateTimeOffset.UtcNow + retry);
+            }
+            finally { _checkingSpotifyOutput = false; }
+        }, "Restore the selected Spotify output");
     }
 
     private async Task PresentSpotifyAsync(MainWindow surface, string display, bool showSpotify, CancellationToken token)
@@ -47,6 +79,7 @@ internal sealed partial class ExperienceHost
 
     private void ReleaseSpotifyPresentation()
     {
+        _spotifyOutputRecovery.Stop();
         if (_spotifySessionDisplay is null) return;
         SpotifyApplication.MinimizeWindow(_selectedSpotifyWindow);
         _selectedSpotifyWindow = 0;
@@ -188,7 +221,7 @@ internal sealed partial class ExperienceHost
                 var changePlayback = action is "spotify_seek" or "spotify_shuffle" or "spotify_repeat" or "spotify_queue" or "playlist";
                 if(!antennaCommand && !spotifyVolume && !library && !changePlayback && action is not ("spotify_ambient" or "spotify_visual" or "select" or "stop" or "status" or "play" or "pause" or "next" or "previous" or "spotify_status" or "spotify_transfer" or "spotify_reload" or "spotify_toggle_view"))throw new ArgumentException("Unknown streaming action.");
                 if (action is "select" or "stop") await InterruptLiveAsync(token);
-                if (antennaCommand || action is "select" or "stop")
+                if (antennaCommand || action is "select" or "stop" or "spotify_transfer")
                 {
                     await _spotifyViewGate.WaitAsync(token);
                     holdsViewGate = true;
@@ -213,6 +246,7 @@ internal sealed partial class ExperienceHost
                     _spotifyVisual = "gforce";
                 }
                 if(action=="select"){
+                    _spotifyOutputRecovery.Stop();
                     if (display is null) throw new InvalidOperationException("Streaming display is unavailable.");
                     if(_standby)throw new InvalidOperationException("Experience is in standby.");
                     var selected = providerId == CaptureStreamingBrowser.ProviderId
@@ -228,7 +262,9 @@ internal sealed partial class ExperienceHost
                         await PresentSpotifyAsync(surface, display, _options.Spotify.ShowWindowFirst, token);
                         state = StreamingSelection();
                         var spotify = new SpotifyPlaybackClient(SpotifyControlsHttp, new(SpotifyAuthorizationStore.DefaultPath));
-                        await spotify.ActivateLocalDeviceAsync(Environment.MachineName, token);
+                        var player = await spotify.ActivateLocalDeviceAsync(Environment.MachineName, token,
+                            requireComputer: IsLivePresentationHost);
+                        if (IsLivePresentationHost) _spotifyOutputRecovery.Start(player, DateTimeOffset.UtcNow);
                     }
                     else
                     {
@@ -302,7 +338,11 @@ internal sealed partial class ExperienceHost
                     if (action == "spotify_transfer" && string.IsNullOrWhiteSpace(destination))
                         throw new ArgumentException("Select a Spotify destination.");
                     var spotify = new SpotifyPlaybackClient(SpotifyControlsHttp, new(SpotifyAuthorizationStore.DefaultPath));
+                    if (destination is not null) _spotifyOutputRecovery.Stop();
                     spotifyControls = await spotify.ControlsAsync(destination, token, spotifyVolume ? action : null);
+                    if (destination is not null && IsLivePresentationHost && _spotifySessionDisplay is not null &&
+                        _liveItemId is null)
+                        _spotifyOutputRecovery.Start(spotifyControls.Playback, DateTimeOffset.UtcNow);
                     state = StreamingSelection();
                 }
                 else

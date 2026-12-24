@@ -17,7 +17,7 @@ internal sealed partial class SpotifyPlaybackClient
     private async Task<SpotifyAuthorization> ConnectedAsync(CancellationToken token)
     {
         var session = await store.ReadAsync(token).ConfigureAwait(false)
-            ?? throw new InvalidOperationException("Connect Spotify on Alpha first.");
+            ?? throw new InvalidOperationException($"Connect Spotify in Experience's Windows account on {Environment.MachineName} first.");
         return session.ExpiresUtc <= DateTimeOffset.UtcNow.AddSeconds(30)
             ? await RefreshAsync(session, token).ConfigureAwait(false)
             : session;

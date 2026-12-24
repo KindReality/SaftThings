@@ -50,6 +50,8 @@ internal sealed partial class ExperienceHost
                     try
                     {
                         if (message.IsExpired(DateTimeOffset.UtcNow)) throw new InvalidOperationException("Live media request expired.");
+                        if (action is "live_render_spotify" or "live_render_video" or "live_render_song" or "live_render_karaoke_start")
+                            _spotifyOutputRecovery.Stop();
                         if (action.StartsWith("live_render_karaoke_", StringComparison.Ordinal))
                         {
                             result = await HandleKaraokeAsync(action, value, offset, token);

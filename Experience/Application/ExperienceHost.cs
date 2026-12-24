@@ -50,6 +50,7 @@ internal sealed partial class ExperienceHost : IAsyncDisposable
         if (standbyChanged)
         {
             _modeNotice.Suspended = standby;
+            if (standby) _spotifyOutputRecovery.Stop();
             _audio.SetPaused(standby);
             _youtube.SetStandby(standby);
             if (standby && _streaming is not null) _tasks.Run(token => _streaming.StopAsync(token), "Pause retained streaming providers for standby");

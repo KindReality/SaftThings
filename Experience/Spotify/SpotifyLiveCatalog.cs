@@ -110,7 +110,7 @@ internal sealed partial class SpotifyPlaybackClient
     }
 
     internal async Task<string?> RestoreLiveDestinationAsync(LiveTrack current, string confirmedTrackId, string? nextTrackId,
-        string host, CancellationToken token)
+        string host, CancellationToken token, bool requirePlayingOnNonComputer = false)
     {
         var controls = await ControlsAsync(null, token);
         var player = controls.Playback;
@@ -127,6 +127,8 @@ internal sealed partial class SpotifyPlaybackClient
         if (targets.Length != 1) return null;
         var targetId = targets[0].Id!;
         if (player.DeviceId == targetId) return targetId;
+        if (requirePlayingOnNonComputer && (!player.Playing ||
+            string.Equals(player.DeviceType, "Computer", StringComparison.OrdinalIgnoreCase))) return null;
         if (!controls.CanTransfer) return null;
 
         var session = await ConnectedAsync(token);

@@ -37,12 +37,38 @@ internal static class SpotifyChecks
         await RecordingChecks();
         await ClientChecks();
         await MonitorChecks();
+        OutputRecoveryChecks();
         var blocking = new BlockingClient();
         var worker = new SpotifyMonitor(() => new(), blocking, new Application(), (_, _) => { });
         worker.Start();
         await blocking.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
         await worker.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
         Check(blocking.Cancelled, "Disposing the real monitoring worker cancels an in-flight lookup promptly.");
+    }
+
+    private static void OutputRecoveryChecks()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var phone = Track() with { ItemId = "spotify:track:4ACxa9buEUnOdYEoPcnMpi" };
+        var beta = phone with { DeviceName = "BETA", DeviceId = "beta", DeviceType = "Computer" };
+        var recovery = new SpotifyOutputRecovery("BETA");
+        SpotifyMonitorStatus Observed(SpotifyPlayback playback, int seconds) => new()
+        {
+            ApplicationRunning = true, PlaybackStale = false, Connection = "Connected",
+            LastSuccessUtc = now.AddSeconds(seconds), Playback = playback
+        };
+        Check(recovery.Observe(Observed(phone, 1), now) is null, "An idle presentation never reclaims phone playback.");
+        recovery.Start(beta, now);
+        var decision = recovery.Observe(Observed(phone, 1), now);
+        Check(decision?.Id == "4ACxa9buEUnOdYEoPcnMpi" && recovery.Owns(decision), "Recover the recording verified on BETA.");
+        Check(recovery.Observe(Observed(phone, 2), now.AddSeconds(2)) is null, "Do not repeat the transfer within the retry interval.");
+        recovery.Observe(Observed(phone with { ItemId = "spotify:track:3UBItNVbFQiVC5hBQlBvnr" }, 15), now.AddSeconds(15));
+        Check(!recovery.Owns(decision!) && recovery.Observe(Observed(phone, 20), now.AddSeconds(20)) is null,
+            "Unrelated phone playback ends the managed presentation's ownership.");
+        recovery.Start(beta, now);
+        var alpha = beta with { DeviceName = "ALPHA", DeviceId = "alpha" };
+        Check(recovery.Observe(Observed(alpha, 1), now) is null && recovery.Observe(Observed(phone, 2), now) is null,
+            "A handoff to another computer ends ownership.");
     }
 
     private static async Task RecordingChecks()

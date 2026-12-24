@@ -34,7 +34,7 @@ internal sealed partial class SpotifyPlaybackClient(HttpClient http, SpotifyAuth
     public async Task<SpotifyControlsState> ControlsAsync(string? destination, CancellationToken cancellation, string? volumeAction = null)
     {
         var session = await store.ReadAsync(cancellation).ConfigureAwait(false)
-            ?? throw new InvalidOperationException("Connect Spotify on Alpha first.");
+            ?? throw new InvalidOperationException($"Connect Spotify in Experience's Windows account on {Environment.MachineName} first.");
         if (session.ExpiresUtc <= DateTimeOffset.UtcNow.AddSeconds(30))
             session = await RefreshAsync(session, cancellation).ConfigureAwait(false);
         var canTransfer = (session.Scope ?? "").Split(' ').Contains("user-modify-playback-state");
