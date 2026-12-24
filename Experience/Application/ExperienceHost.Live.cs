@@ -328,13 +328,20 @@ internal sealed partial class ExperienceHost
 
     private async Task ReassertLiveSpotifyAsync(string value, SpotifyPlaybackClient spotify, CancellationToken token)
     {
-        var parts = value.Split(':', 2);
+        var parts = value.Split(':', 3);
+        if (parts.Length < 2 || !Regex.IsMatch(parts[1], @"\A[A-Za-z0-9]{22}\z") ||
+            parts.Length == 3 && !Regex.IsMatch(parts[2], @"\A[A-Za-z0-9]{22}\z"))
+            throw new ArgumentException("Invalid Live destination recovery request.");
         if (_liveItemId != parts[0] || _liveTrack is not { } track || _liveProvider != "spotify")
             throw new InvalidOperationException("Live request has changed.");
-        if (_livePhase != "moved" || _liveConfirmedTrackId is not { } confirmedTrackId) return;
-        var nextTrackId = parts.Length == 2 ? parts[1] : null;
+        if (_livePhase is not ("moved" or "unconfirmed")) return;
+        var confirmedTrackId = _liveConfirmedTrackId ?? parts[1];
+        var nextTrackId = parts.Length == 3 ? parts[2] : null;
         if (await spotify.RestoreLiveDestinationAsync(track, confirmedTrackId, nextTrackId, LivePlaybackHost, token) is { } destinationId)
+        {
             _liveDeviceId = destinationId;
+            _liveConfirmedTrackId = confirmedTrackId;
+        }
     }
 
     private async Task<object> ReadLiveSpotifyStateAsync(SpotifyPlaybackClient spotify, CancellationToken token)
