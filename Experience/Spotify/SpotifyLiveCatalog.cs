@@ -33,6 +33,9 @@ internal sealed record LiveTrack(string Id, string Title, string Artist, string 
     }
 }
 internal sealed record LiveSearchPage(LiveTrack[] Tracks, string[] Artists, string[] Albums, int? Next);
+internal sealed record LivePlaylist(string Id, string Name);
+internal sealed record LivePlaylistPage(LivePlaylist[] Playlists, int? Next);
+internal sealed record LivePlaylistItems(LiveTrack[] Tracks, int? Next);
 internal sealed record LiveNativeQueue(int Count, string? FirstTrackId, string? FirstLinkedFromId, string? FirstIsrc)
 {
     internal bool ContainsOnly(LiveTrack track) => Count == 1 && track.Matches(new SpotifyPlayback
@@ -122,6 +125,39 @@ internal sealed partial class SpotifyPlaybackClient
             "/me/player/next?device_id=" + Uri.EscapeDataString(player.DeviceId), null, token);
         RequireSuccess(response);
     }
+
+    internal async Task<LivePlaylistPage> ReadLivePlaylistsAsync(int offset, CancellationToken token)
+    {
+        using var document = await ReadLiveDocumentAsync("/me/playlists?limit=50&offset=" + offset, token);
+        var root = document.RootElement;
+        var playlists = new List<LivePlaylist>();
+        foreach (var item in root.GetProperty("items").EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("id", out var id) ||
+                !IsSpotifyId(id.GetString()) || !item.TryGetProperty("name", out var name) ||
+                string.IsNullOrWhiteSpace(name.GetString())) continue;
+            playlists.Add(new(id.GetString()!, name.GetString()!));
+        }
+        return new(playlists.ToArray(), LivePlaylistNext(root, offset));
+    }
+
+    internal async Task<LivePlaylistItems> ReadLivePlaylistItemsAsync(string id, int offset, CancellationToken token)
+    {
+        if (!IsSpotifyId(id)) throw new ArgumentException("Invalid Spotify playlist ID.");
+        using var document = await ReadLiveDocumentAsync($"/playlists/{id}/items?limit=50&offset={offset}", token);
+        var root = document.RootElement;
+        var tracks = new List<LiveTrack>();
+        foreach (var entry in root.GetProperty("items").EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.Object ||
+                (!entry.TryGetProperty("item", out var item) && !entry.TryGetProperty("track", out item))) continue;
+            if (ParseLiveTrack(item) is { } track) tracks.Add(track);
+        }
+        return new(tracks.ToArray(), LivePlaylistNext(root, offset));
+    }
+
+    private static int? LivePlaylistNext(JsonElement page, int offset) =>
+        page.TryGetProperty("next", out var next) && next.ValueKind == JsonValueKind.String ? offset + 50 : null;
 
     internal async Task<LiveTrack> RandomLiveTrackAsync(string playlist, CancellationToken token, int? selectionIndex = null)
     {
