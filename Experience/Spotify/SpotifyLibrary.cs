@@ -151,7 +151,7 @@ internal sealed partial class SpotifyPlaybackClient
         using var request = new HttpRequestMessage(method, "https://api.spotify.com/v1" + path);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.AccessToken);
         if (body is not null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
-        return await http.SendAsync(request, token).ConfigureAwait(false);
+        return await SendSpotifyRequestAsync(session, request, token).ConfigureAwait(false);
     }
 
     private static bool IsSpotifyId(string? value) => value is not null && Regex.IsMatch(value, @"\A[A-Za-z0-9]{22}\z");

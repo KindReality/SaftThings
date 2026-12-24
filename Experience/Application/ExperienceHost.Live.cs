@@ -35,6 +35,8 @@ internal sealed partial class ExperienceHost
         {
             string? error = null;
             int? port = null;
+            long? spotifyRetryAt = null;
+            bool spotifyQuotaExceeded = false;
             try
             {
                 bool render = action.StartsWith("live_render_", StringComparison.Ordinal);
@@ -172,12 +174,19 @@ internal sealed partial class ExperienceHost
             catch (Exception ex)
             {
                 error = ClipSpotifyLabel(ex.Message, 150);
-                PhotoBooth.Diagnostics.Telemetry.Warning("LiveMediaCommandFailed", new { Action = action, Reason = error }, message.RequestId);
+                if (ex is SpotifyApiException spotify)
+                {
+                    spotifyRetryAt = spotify.RetryAt is { } deadline ? deadline.ToUnixTimeSeconds() + 1 : null;
+                    spotifyQuotaExceeded = spotify.QuotaExceeded;
+                }
+                PhotoBooth.Diagnostics.Telemetry.Warning("LiveMediaCommandFailed", new { Action = action, Reason = error,
+                    SpotifyRetryAt = spotifyRetryAt, SpotifyQuotaExceeded = spotifyQuotaExceeded }, message.RequestId);
             }
             var reply = BroadcastEnvelope.Create(_options, "event", "*", new
             {
                 input = "streaming", @event = error is null ? "streaming.completed" : "streaming.failed",
                 commandRequestId = message.RequestId, stateVerified = error is null, liveSnapshotPort = port, reason = error,
+                spotifyRetryAt, spotifyQuotaExceeded,
             });
             await UdpBroadcastSender.SendAsync(reply, _options, token);
         }, "Live media command");

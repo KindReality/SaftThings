@@ -380,10 +380,6 @@ internal static class SpotifyChecks
             await client.ReadAsync(default);
             Check((await store.ReadAsync(default))!.RefreshToken == "next-refresh", "A rotated refresh token is saved before the next playback query.");
 
-            handler.Replies.Enqueue(_ => new(HttpStatusCode.TooManyRequests) { Headers = { RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromMinutes(7)) } });
-            try { await client.ReadAsync(default); throw new Exception("Rate limit accepted."); }
-            catch (SpotifyApiException ex) { Check(ex.Status == HttpStatusCode.TooManyRequests && ex.RetryAfter == TimeSpan.FromMinutes(7), "Spotify Retry-After is preserved for the monitor."); }
-
             handler.Replies.Enqueue(_ => new(HttpStatusCode.Unauthorized));
             handler.Replies.Enqueue(_ => Json("""{"access_token":"once-more","expires_in":3600}"""));
             handler.Replies.Enqueue(_ => new(HttpStatusCode.Unauthorized));
@@ -467,6 +463,27 @@ internal static class SpotifyChecks
             {
                 Check(ex.Status == HttpStatusCode.Forbidden && handler.Calls == firstRequest + 2,
                     "A shuffle rejection prevents playlist playback.");
+            }
+
+            await store.SaveAsync(session with { ClientId = Guid.NewGuid().ToString("N") }, default);
+            handler.Replies.Enqueue(_ => new(HttpStatusCode.TooManyRequests)
+            {
+                Headers = { RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromMinutes(7)) },
+                Content = new StringContent("""{"error":{"status":429,"reason":"QUOTA_EXCEEDED"}}""")
+            });
+            try { await client.ReadAsync(default); throw new Exception("Rate limit accepted."); }
+            catch (SpotifyApiException ex)
+            {
+                Check(ex.Status == HttpStatusCode.TooManyRequests && ex.QuotaExceeded && ex.RetryAt > DateTimeOffset.UtcNow &&
+                    ex.RetryAfter == TimeSpan.FromMinutes(7), "Spotify Retry-After and quota status are preserved.");
+            }
+            firstRequest = handler.Calls;
+            var searchClient = new SpotifyPlaybackClient(http, store);
+            try { await searchClient.SearchLiveAsync("sample", 0, default); throw new Exception("Search bypassed the cooldown."); }
+            catch (SpotifyApiException ex)
+            {
+                Check(ex.QuotaExceeded && handler.Calls == firstRequest,
+                    "A second Spotify client observes the same window without another request.");
             }
         }
         finally { Directory.Delete(directory, true); }

@@ -6,10 +6,13 @@ using System.Text.Json;
 
 namespace Experience;
 
-internal sealed class SpotifyApiException(string message, HttpStatusCode status, TimeSpan? retryAfter = null) : Exception(message)
+internal sealed class SpotifyApiException(string message, HttpStatusCode status, TimeSpan? retryAfter = null,
+    DateTimeOffset? retryAt = null, bool quotaExceeded = false) : Exception(message)
 {
     internal HttpStatusCode Status { get; } = status;
     internal TimeSpan? RetryAfter { get; } = retryAfter;
+    internal DateTimeOffset? RetryAt { get; } = retryAt;
+    internal bool QuotaExceeded { get; } = quotaExceeded;
 }
 
 internal interface ISpotifyPlaybackClient
@@ -30,6 +33,60 @@ internal sealed record SpotifyControlsState(SpotifyPlayback Playback, SpotifyDes
 internal sealed partial class SpotifyPlaybackClient(HttpClient http, SpotifyAuthorizationStore store) : ISpotifyPlaybackClient
 {
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> MutedVolumes = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, RequestWindow> RequestWindows = new();
+
+    private sealed class RequestWindow
+    {
+        internal readonly SemaphoreSlim Gate = new(1);
+        internal DateTimeOffset RetryAt;
+        internal bool QuotaExceeded;
+        internal int ConsecutiveLimits;
+
+        internal SpotifyApiException Limited(DateTimeOffset now) => new(
+            QuotaExceeded ? "Spotify's API quota was reached." : "Spotify is temporarily limiting requests.",
+            HttpStatusCode.TooManyRequests, RetryAt - now, RetryAt, QuotaExceeded);
+    }
+
+    private async Task<HttpResponseMessage> SendSpotifyRequestAsync(SpotifyAuthorization session,
+        HttpRequestMessage request, CancellationToken token)
+    {
+        // Monitor, catalog, search and playback share the same gate even though
+        // commands create separate client instances for the same application.
+        var window = RequestWindows.GetOrAdd(session.ClientId, _ => new());
+        await window.Gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            if (window.RetryAt > now) throw window.Limited(now);
+            var response = await http.SendAsync(request, token).ConfigureAwait(false);
+            if (response.StatusCode != HttpStatusCode.TooManyRequests)
+            {
+                if (response.IsSuccessStatusCode) window.ConsecutiveLimits = 0;
+                return response;
+            }
+            using (response)
+            {
+                now = DateTimeOffset.UtcNow;
+                var retry = RetryDelay(response, now);
+                window.ConsecutiveLimits = Math.Min(window.ConsecutiveLimits + 1, 6);
+                var fallback = TimeSpan.FromSeconds(Math.Min(900, 30 * (1 << (window.ConsecutiveLimits - 1))));
+                var wait = retry is { } delay && delay > TimeSpan.Zero ? delay : fallback;
+                window.RetryAt = now + TimeSpan.FromTicks(Math.Min(wait.Ticks, (DateTimeOffset.MaxValue - now).Ticks));
+                window.QuotaExceeded = false;
+                try
+                {
+                    using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false));
+                    window.QuotaExceeded = body.RootElement.ValueKind == JsonValueKind.Object &&
+                        body.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object &&
+                        error.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String &&
+                        reason.GetString() == "QUOTA_EXCEEDED";
+                }
+                catch (JsonException) { }
+                throw window.Limited(now);
+            }
+        }
+        finally { window.Gate.Release(); }
+    }
 
     public async Task<SpotifyControlsState> ControlsAsync(string? destination, CancellationToken cancellation, string? volumeAction = null)
     {
@@ -64,7 +121,7 @@ internal sealed partial class SpotifyPlaybackClient(HttpClient http, SpotifyAuth
             using var request = new HttpRequestMessage(HttpMethod.Put,
                 $"https://api.spotify.com/v1/me/player/volume?volume_percent={target}&device_id={Uri.EscapeDataString(id)}");
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.AccessToken);
-            using var changed = await http.SendAsync(request, cancellation).ConfigureAwait(false);
+            using var changed = await SendSpotifyRequestAsync(session, request, cancellation).ConfigureAwait(false);
             RequireSuccess(changed);
             if (volumeAction == "spotify_mute" && current > 0) MutedVolumes[id] = current;
         }
@@ -77,7 +134,7 @@ internal sealed partial class SpotifyPlaybackClient(HttpClient http, SpotifyAuth
             using var request = new HttpRequestMessage(HttpMethod.Put, "https://api.spotify.com/v1/me/player");
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.AccessToken);
             request.Content = new StringContent(JsonSerializer.Serialize(new { device_ids = new[] { matches[0].Id } }), System.Text.Encoding.UTF8, "application/json");
-            using var transfer = await http.SendAsync(request, cancellation).ConfigureAwait(false);
+            using var transfer = await SendSpotifyRequestAsync(session, request, cancellation).ConfigureAwait(false);
             RequireSuccess(transfer);
         }
         using var playback = await GetAsync(session, cancellation).ConfigureAwait(false);
@@ -141,7 +198,7 @@ internal sealed partial class SpotifyPlaybackClient(HttpClient http, SpotifyAuth
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.spotify.com/v1/me/player" + suffix);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.AccessToken);
-        return await http.SendAsync(request, cancellation).ConfigureAwait(false);
+        return await SendSpotifyRequestAsync(session, request, cancellation).ConfigureAwait(false);
     }
 
     private async Task<SpotifyAuthorization> RefreshAsync(SpotifyAuthorization session, CancellationToken cancellation)
@@ -152,7 +209,8 @@ internal sealed partial class SpotifyPlaybackClient(HttpClient http, SpotifyAuth
         {
             ["grant_type"] = "refresh_token", ["refresh_token"] = session.RefreshToken, ["client_id"] = session.ClientId
         });
-        using var response = await http.PostAsync("https://accounts.spotify.com/api/token", body, cancellation).ConfigureAwait(false);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "https://accounts.spotify.com/api/token") { Content = body };
+        using var response = await SendSpotifyRequestAsync(session, request, cancellation).ConfigureAwait(false);
         RequireSuccess(response);
         using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false), cancellationToken: cancellation).ConfigureAwait(false);
         var root = json.RootElement;
@@ -181,9 +239,11 @@ internal sealed partial class SpotifyPlaybackClient(HttpClient http, SpotifyAuth
     private static void RequireSuccess(HttpResponseMessage response)
     {
         if (response.IsSuccessStatusCode) return;
-        var header = response.Headers.RetryAfter;
-        var retry = header?.Delta ?? (header?.Date is { } date ? date - DateTimeOffset.UtcNow : (TimeSpan?)null);
         // Do not log response bodies, request headers, tokens or OAuth URLs.
-        throw new SpotifyApiException($"Spotify API request failed (HTTP {(int)response.StatusCode}).", response.StatusCode, retry);
+        throw new SpotifyApiException($"Spotify API request failed (HTTP {(int)response.StatusCode}).", response.StatusCode,
+            RetryDelay(response, DateTimeOffset.UtcNow));
     }
+
+    private static TimeSpan? RetryDelay(HttpResponseMessage response, DateTimeOffset now) =>
+        response.Headers.RetryAfter?.Delta ?? (response.Headers.RetryAfter?.Date is { } date ? date - now : null);
 }
