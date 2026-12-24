@@ -13,6 +13,7 @@ public sealed record ExperienceRequest
     public PhotoBooth.Networking.CommandContext? Context { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] public bool IsAmbient => Context?.IsAmbient == true;
     [System.Text.Json.Serialization.JsonIgnore] internal VideoPriorityLease? VideoPriority { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] internal Action<string>? VideoCompleted { get; init; }
     public string? CorrelationId { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] public string? TargetDevice { get; init; }
     internal PhotoBooth.Diagnostics.RequestLogContext LogContext(string? path = null) => new()

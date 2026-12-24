@@ -329,6 +329,21 @@ internal sealed partial class SpotifyPlaybackClient
         RequireSuccess(response);
     }
 
+    internal async Task RewindLiveLocalAsync(string host, LiveTrack track, string? confirmedTrackId,
+        string confirmedDeviceId, CancellationToken token)
+    {
+        var player = await ReadAsync(token);
+        if (player?.Playing != true || !player.DeviceActive || player.DeviceRestricted ||
+            player.DeviceId != confirmedDeviceId || !string.Equals(player.DeviceName, host, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(player.DeviceType, "Computer", StringComparison.OrdinalIgnoreCase) ||
+            !track.Matches(player, confirmedTrackId))
+            throw new InvalidOperationException("Spotify is no longer playing this Live song on the configured computer.");
+        var session = await ConnectedAsync(token);
+        using var response = await SendSpotifyAsync(session, HttpMethod.Put,
+            "/me/player/seek?position_ms=0&device_id=" + Uri.EscapeDataString(confirmedDeviceId), null, token);
+        RequireSuccess(response);
+    }
+
     private async Task<JsonDocument> ReadLiveDocumentAsync(string path, CancellationToken token)
     {
         var session = await ConnectedAsync(token);

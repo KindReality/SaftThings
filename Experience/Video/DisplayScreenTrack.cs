@@ -40,6 +40,7 @@ internal sealed class DisplayScreenTrack : IDisposable
     private int _videoWidth, _videoHeight;
     private double _alpha;
     private string? _source;
+    private Action<string>? _videoCompleted;
     private double _lastPosition;
     private bool _loop;
     private int _loops;
@@ -219,6 +220,8 @@ internal sealed class DisplayScreenTrack : IDisposable
             _priorityEndsAtLoop = _loop && _currentPriority > PhotoBooth.Networking.CommandPriority.Low;
             RequestId = request.RequestId;
             _source = request.Source;
+            _videoCompleted?.Invoke("Replaced");
+            _videoCompleted = request.VideoCompleted;
             Telemetry.Info("VideoPlaybackContinued", new
             {
                 Path = path, DisplayName = _display, ScreenName = Screen.Name,
@@ -234,6 +237,7 @@ internal sealed class DisplayScreenTrack : IDisposable
         _playbackMedia=request.Value;
         RequestId = request.RequestId;
         _source = request.Source;
+        _videoCompleted = request.VideoCompleted;
         _loop = request.Loop;
         _loops = 0;
         _lastPosition = 0;
@@ -461,6 +465,8 @@ internal sealed class DisplayScreenTrack : IDisposable
         if (reason is not ("Replaced" or "HigherPriorityVideo" or "MediaEnded" or "Error")) _background = null;
         using var operation = _progress?.Begin("CompletePlayback:"+reason, Screen.Id);
         _progress?.Stopping(Screen.Id);
+        var completed = _videoCompleted;
+        _videoCompleted = null;
         try { CompleteCore(reason); }
         finally
         {
@@ -468,6 +474,7 @@ internal sealed class DisplayScreenTrack : IDisposable
             _priority?.Dispose();
             _priority = null;
             _path = null;
+            completed?.Invoke(reason);
         }
         // A bad foreground clip must not strand a valid remembered background. Never retry
         // the failing background itself here; persistent decoder/device errors use recovery.

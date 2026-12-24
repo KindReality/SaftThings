@@ -50,7 +50,11 @@ internal sealed partial class ExperienceHost
                     try
                     {
                         if (message.IsExpired(DateTimeOffset.UtcNow)) throw new InvalidOperationException("Live media request expired.");
-                        if (action == "live_render_video") await StartLiveVideoAsync(value, message.RequestId, token);
+                        if (action.StartsWith("live_render_karaoke_", StringComparison.Ordinal))
+                        {
+                            result = await HandleKaraokeAsync(action, value, offset, token);
+                        }
+                        else if (action == "live_render_video") await StartLiveVideoAsync(value, message.RequestId, token);
                         else if (action == "live_render_song")
                         {
                             await PrepareLiveSpotifyAsync(value.Split(':', 2)[0], token);
@@ -62,7 +66,8 @@ internal sealed partial class ExperienceHost
                         else if (action is "live_render_pause" or "live_render_resume")
                             SetLiveVideoPaused(value, action == "live_render_pause");
                         else if (action != "live_render_status") throw new ArgumentException("Invalid Live presentation command.");
-                        result = ReadLivePresentationState();
+                        if (!action.StartsWith("live_render_karaoke_", StringComparison.Ordinal))
+                            result = ReadLivePresentationState();
                     }
                     finally { _liveGate.Release(); }
                 }
@@ -135,6 +140,13 @@ internal sealed partial class ExperienceHost
                             else if (action == "live_start") await StartLiveSpotifyAsync(value, spotify, token);
                             else if (action == "live_recover") await RecoverLiveItemAsync(value, spotify, token);
                             else if (action == "live_reassert") await ReassertLiveSpotifyAsync(value, spotify, token);
+                            else if (action == "live_spotify_restart")
+                            {
+                                if (_liveItemId != value || _liveTrack is not { } track || _liveDeviceId is not { } device ||
+                                    _liveProvider != "spotify")
+                                    throw new InvalidOperationException("The Live song changed.");
+                                await spotify.RewindLiveLocalAsync(LivePlaybackHost, track, _liveConfirmedTrackId, device, token);
+                            }
                             else if (action == "live_stop") await StopLiveSpotifyAsync(spotify, token);
                             else if (action is "live_pause" or "live_resume")
                                 await SetLiveSpotifyPausedAsync(value, action == "live_pause", spotify, token);
@@ -488,7 +500,7 @@ internal sealed partial class ExperienceHost
     {
         if (!Guid.TryParseExact(itemId, "N", out _)) throw new ArgumentException("Invalid Live request.");
         if (_liveItemId == itemId && _liveProvider == "spotify" && _livePhase == "ready" &&
-            _liveDisplay is { } current && LiveSpotifyViewReady(current) && _spotifyApplication.ProcessIds().Length > 0) return;
+            _liveVideoRequest is null && _liveDisplay is { } current && LiveSpotifyViewReady(current) && _spotifyApplication.ProcessIds().Length > 0) return;
         // Keep the current Spotify presentation across songs. If the previous song
         // has a video, unpark its existing visualization before closing the browser.
         if (_liveDisplay is { } retained && _spotifySessionDisplay == retained &&

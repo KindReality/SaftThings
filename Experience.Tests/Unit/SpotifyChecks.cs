@@ -91,6 +91,26 @@ internal static class SpotifyChecks
                 "user-read-playback-state user-modify-playback-state"), default);
             var handler = new Handler(); using var http = new HttpClient(handler);
             var client = new SpotifyPlaybackClient(http, store);
+            handler.Replies.Enqueue(_ => Json(Player(actual, isrc)));
+            handler.Replies.Enqueue(request =>
+            {
+                Check(request.Method == HttpMethod.Put &&
+                      request.RequestUri!.PathAndQuery == "/v1/me/player/seek?position_ms=0&device_id=beta",
+                    "Spotify-only restarts the confirmed song in place without changing the queue.");
+                return new(HttpStatusCode.NoContent);
+            });
+            await client.RewindLiveLocalAsync("BETA", selected, actual, "beta", default);
+            handler.Replies.Enqueue(_ => Json(Player(unrelated, null)));
+            try
+            {
+                await client.RewindLiveLocalAsync("BETA", selected, actual, "beta", default);
+                throw new Exception("An unrelated Spotify track was rewound.");
+            }
+            catch (InvalidOperationException)
+            {
+                Check(handler.Replies.Count == 0 && handler.Methods.Last() == "GET",
+                    "Spotify-only refuses to rewind an unrelated song.");
+            }
             const string targets = """{"devices":[{"id":"beta","name":"BETA","type":"Computer","is_active":false,"is_restricted":false}]}""";
             handler.Replies.Enqueue(_ => Json(targets));
             handler.Replies.Enqueue(_ => Json(Player(actual, null, deviceId: "phone", deviceType: "Smartphone", deviceName: "Phone")));
