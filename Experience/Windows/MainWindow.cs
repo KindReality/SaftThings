@@ -10,6 +10,7 @@ public sealed partial class MainWindow : Forms.Form, IPointSurface, IBackgroundS
 {
     private readonly string _display;
     string IBackgroundSurface.DisplayName => _display;
+    bool IBackgroundSurface.Connected => _available && !_standby && !_closing;
     bool IBackgroundSurface.Available => _available && !_standby && !_externalPlayerVisible && !_closing &&
         !_recovering && !_waitingForRenderer && State != RendererState.Failed;
     System.Drawing.Rectangle IBackgroundSurface.Bounds => Forms.Screen.AllScreens.FirstOrDefault(s => s.DeviceName.Equals(_display, StringComparison.OrdinalIgnoreCase))?.Bounds ?? Bounds;

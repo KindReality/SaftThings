@@ -40,7 +40,16 @@ internal sealed class StreamingManager(Func<StreamingProvider,IStreamingBrowser>
         try{await page.ParkAsync(token);}
         catch{_pages.Remove(id);await page.DisposeAsync();throw;}
     }
-    internal async Task StopAsync(CancellationToken token){await _gate.WaitAsync(token);try{await ParkActive(token);}finally{_gate.Release();}}
+    internal async Task StopAsync(CancellationToken token, string? display = null)
+    {
+        await _gate.WaitAsync(token);
+        try
+        {
+            if (display is null || string.Equals(_surface?.DisplayName, display, StringComparison.OrdinalIgnoreCase))
+                await ParkActive(token);
+        }
+        finally { _gate.Release(); }
+    }
     internal async Task<StreamingState> AntennaCommandAsync(string action, CancellationToken token)
     {
         await _gate.WaitAsync(token);

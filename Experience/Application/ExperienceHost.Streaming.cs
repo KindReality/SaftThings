@@ -61,9 +61,7 @@ internal sealed partial class ExperienceHost
     {
         ReportLiveVideoFailure(request, error);
         if (request.RequestId != _spotifyAmbientRequestId) return;
-        var message = error.Message is "YouTube error 101" or "YouTube error 150"
-            ? "This video does not allow embedded playback. Choose another Ambient Video."
-            : "YouTube could not start the ambient video.";
+        var message = error is YouTubeWatchException ? error.Message : "YouTube could not start the ambient video.";
         _spotifyAmbientReady?.TrySetException(new InvalidOperationException(message, error));
     }
 
@@ -76,17 +74,16 @@ internal sealed partial class ExperienceHost
         await _displays.AllowConfiguredBackgroundAsync(display);
     }
 
-    private async Task ShowSpotifyBackgroundAsync(MainWindow surface, string display, CancellationToken token)
+    private async Task ShowSpotifyBackgroundAsync(MainWindow surface, string display, CancellationToken token, string? selection = null)
     {
-        if (_spotifyVisual == "gforce")
+        var visual = selection ?? _spotifyVisual;
+        if (visual == "gforce")
         {
             await PresentSpotifyAsync(surface, display, false, token);
+            _spotifyVisual = visual;
             return;
         }
-        _spotifyInFront = false;
-        SpotifyApplication.MinimizeWindow(_selectedSpotifyWindow);
-        YieldSpotifyDisplay(null);
-        _displays.ShowSpotifyVisualization(null, false);
+        var previous = _spotifyAmbientRequestId;
         var requestId = Guid.NewGuid().ToString("N");
         _spotifyAmbientRequestId = requestId;
         _spotifyAmbientReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -94,32 +91,24 @@ internal sealed partial class ExperienceHost
         {
             _youtube.Handle(surface, new ExperienceRequest
             {
-                Experience = "youtube", Command = "play", Value = _spotifyVisual,
+                Experience = "youtube", Command = "play", Value = visual,
                 RequestId = requestId, Source = "NexusHA", Loop = true, Mute = true,
             });
             if (!_youtube.Owns(display, requestId))
                 throw new InvalidOperationException("Another presentation currently owns this display.");
-            var readySeconds = Math.Min(25, _options.YouTube.ReadyTimeoutSeconds);
+            var readySeconds = 2 * Math.Min(20, _options.YouTube.ReadyTimeoutSeconds) + 8;
             if (!await _spotifyAmbientReady.Task.WaitAsync(TimeSpan.FromSeconds(readySeconds), token))
                 throw new InvalidOperationException("YouTube could not play this ambient video.");
+            _spotifyInFront = false;
+            SpotifyApplication.MinimizeWindow(_selectedSpotifyWindow);
+            YieldSpotifyDisplay(null);
+            _displays.ShowSpotifyVisualization(null, false);
+            _spotifyVisual = visual;
         }
         catch
         {
-            await StopSpotifyAmbientAsync(display, token);
-            _spotifyVisual = "gforce";
-            if (!_youtube.Active(display))
-            {
-                await _displays.AllowConfiguredBackgroundAsync(display);
-                await PresentSpotifyAsync(surface, display, false, token);
-                using var reveal = CancellationTokenSource.CreateLinkedTokenSource(token);
-                reveal.CancelAfter(TimeSpan.FromSeconds(3));
-                try { await surface.FadeBackgroundAsync(false, _options.TransitionInSeconds, reveal.Token); }
-                catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
-                catch (InvalidOperationException ex)
-                {
-                    PhotoBooth.Diagnostics.Telemetry.Warning("SpotifyBackgroundRevealFailed", new { display, ex.Message });
-                }
-            }
+            _youtube.CancelPending(display, requestId);
+            _spotifyAmbientRequestId = previous;
             throw;
         }
         finally { _spotifyAmbientReady = null; }
@@ -135,9 +124,9 @@ internal sealed partial class ExperienceHost
             var surface = _displays.Select(display) ?? throw new InvalidOperationException("Streaming display window is unavailable.");
             if (value != "gforce" && !await _ambientCatalog.ContainsAsync(_options.YouTube.AmbientPlaylistId, value, token))
                 throw new InvalidOperationException("Choose a video from the Ambient Videos playlist.");
-            await StopSpotifyAmbientAsync(display, token);
-            _spotifyVisual = value;
-            await ShowSpotifyBackgroundAsync(surface, display, token);
+            if (value == "gforce") await StopSpotifyAmbientAsync(display, token);
+            else if (value == _spotifyVisual && _spotifyAmbientRequestId is { } active && _youtube.Owns(display, active)) return;
+            await ShowSpotifyBackgroundAsync(surface, display, token, value);
         }
         finally { _spotifyViewGate.Release(); }
     }

@@ -442,12 +442,10 @@ internal sealed partial class ExperienceHost : IAsyncDisposable
         _priorityEvents = new(() => _options);
         _spotify = new(() => _options.Spotify);
         _externalDevices = new(ReportExternalDevice);
-        _youtube = new(() => _options, async (display, token) =>
-        {
-            await _configuration.Store.EnsureBackgroundMaskAsync(display, token);
-            await _configuration.ReloadAsync();
-        }, _displays.SuppressBackgroundSourceAsync, ReportYouTube, _priorityEvents.Report, playbackFailed: ReportSpotifyAmbientFailure,
-            liveVideoVisibility: SetLiveVideoVisibilityAsync);
+        _youtube = new(() => _options, _displays.SetYouTubeMask, _displays.SuppressBackgroundSourceAsync, ReportYouTube,
+            _priorityEvents.Report, playbackFailed: ReportSpotifyAmbientFailure, liveVideoVisibility: SetLiveVideoVisibilityAsync,
+            beforeReveal: (request, display, token) => request.Source is "NexusLive" or "NexusLiveAudio" || request.RequestId == _spotifyAmbientRequestId || _streaming is null
+                ? Task.CompletedTask : _streaming.StopAsync(token, display));
         _audioPoll.Tick += (_, _) => _youtube.Refresh();
         _definitions = new(async definitions => { await _configuration.Store.ApplyControllerDefinitionsAsync(definitions); await _configuration.ReloadAsync(); });
         _localController = new(dispatcher, _definitions.ApplyAsync);
@@ -921,7 +919,8 @@ internal sealed partial class ExperienceHost : IAsyncDisposable
                 try { chain = chain.Enter(_options.EffectiveDeviceName + "/event:" + name); }
                 catch (InvalidOperationException) { chain = chain with { HopCount = PhotoBooth.Networking.BroadcastEnvelope.MaximumHops }; }
             }
-            var bytes = PhotoBooth.Networking.BroadcastEnvelope.Create(_options, "event", "*", new { input = "background", @event = name, value = request.Value, displayName = display }, chain: chain, context: request.Context);
+            var bytes = PhotoBooth.Networking.BroadcastEnvelope.Create(_options, "event", "*", new { input = "background", @event = name, value = request.Value, displayName = display,
+                playbackRequestId = request.PlaybackRequestId ?? request.RequestId }, chain: chain, context: request.Context);
             await PhotoBooth.Networking.UdpBroadcastSender.SendAsync(bytes, _options, token);
         }, "Announce YouTube background state");
     }
@@ -979,9 +978,7 @@ internal sealed partial class ExperienceHost : IAsyncDisposable
         {
             var windows = BackgroundWindows(request);
             if (windows.Length == 0) Telemetry.Warning("YouTubeOutputUnavailable", new { request.DisplayName }, request.RequestId);
-            if(_streaming?.State.ActiveProviderId is not null)
-                _tasks.Run(async token=>{await _streaming.StopAsync(token);foreach(var window in windows)_youtube.Handle(window,request);}, "Switch retained streaming to YouTube");
-            else foreach (var window in windows) _youtube.Handle(window, request);
+            foreach (var window in windows) _youtube.Handle(window, request);
             return;
         }
         if (string.Equals(request.Experience, "visualization", StringComparison.OrdinalIgnoreCase))

@@ -71,36 +71,44 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
     {
         var window = Window();
         if (window == 0) return false;
-        // Keep the blank window covered while it restores. A permanently cloaked
-        // or minimized native window can leave Chromium's document hidden and
-        // prevent media/fullscreen readiness, even when occlusion is disabled.
+        // A fully transparent owned window remains unminimized for Chromium's
+        // media and layout checks. The current visual remains visible underneath.
+        var extended = GetWindowLongPtr(window, -20).ToInt64();
+        SetWindowLongPtr(window, -20, (nint)(extended | 0x00080000L));
+        SetLayeredWindowAttributes(window, 0, 0, 2);
         if (IsIconic(window))
         {
-            var cloak = 1;
-            DwmSetWindowAttribute(window, 13, ref cloak, sizeof(int));
             ShowWindowAsync(window, 4);
             return false;
         }
         if (bounds is { } placement)
-            SetWindowPos(window, new nint(1), placement.X, placement.Y, placement.Width, placement.Height, 0x4010);
-        else SetWindowPos(window, new nint(1), 0, 0, 0, 0, 0x4013);
-        // Render behind the active Spotify visualization instead of staying cloaked.
-        var uncloak = 0;
-        DwmSetWindowAttribute(window, 13, ref uncloak, sizeof(int));
+        {
+            RemoveFrame(window);
+            SetWindowPos(window, new nint(1), placement.X, placement.Y, placement.Width, placement.Height, 0x4030);
+        }
         return true;
+    }
+    private static void RemoveFrame(nint window)
+    {
+        var style = GetWindowLongPtr(window, -16).ToInt64();
+        var borderless = style & ~(0x00C00000L | 0x00040000L | 0x00800000L);
+        if (style != borderless) SetWindowLongPtr(window, -16, (nint)borderless);
     }
     internal void Place(Rectangle bounds, nint experience)
     {
         if (_standby) return;
         var window = Window(); if (window == 0) return;
-        var style = GetWindowLongPtr(window, -16).ToInt64();
-        SetWindowLongPtr(window, -16, (nint)(style & ~(0x00C00000L | 0x00040000L | 0x00800000L)));
+        RemoveFrame(window);
         ShowWindowAsync(window, 4);
-        SetWindowPos(window, experience, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x4010);
+        SetWindowPos(window, experience, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x4030);
         if (_startParked)
         {
-            var cloak = 0;
-            DwmSetWindowAttribute(window, 13, ref cloak, sizeof(int));
+            var extended = GetWindowLongPtr(window, -20).ToInt64();
+            if ((extended & 0x00080000L) != 0)
+            {
+                SetLayeredWindowAttributes(window, 0, 255, 2);
+                SetWindowLongPtr(window, -20, (nint)(extended & ~0x00080000L));
+            }
         }
     }
     private nint Window()
@@ -134,5 +142,5 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
     [DllImport("user32.dll")] private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] private static extern bool ShowWindowAsync(nint window, int command);
     [DllImport("user32.dll")] private static extern bool PostMessage(nint window, uint message, nint w, nint l);
-    [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
+    [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(nint window, uint colorKey, byte alpha, uint flags);
 }

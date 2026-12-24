@@ -10,6 +10,28 @@ namespace Experience;
 internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _calibration) : IAsyncDisposable
 {
     private readonly Dictionary<string, MainWindow> _windows = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _youtubeMasks = new(StringComparer.OrdinalIgnoreCase);
+
+    internal void SetYouTubeMask(string display, bool visible)
+    {
+        if (!(visible ? _youtubeMasks.Add(display) : _youtubeMasks.Remove(display))) return;
+        if (!_windows.TryGetValue(display, out var window)) return;
+        window.UpdateOptions(DisplayOptions(display));
+        window.RefreshDisplay();
+    }
+
+    private ExperienceOptions DisplayOptions(string display)
+    {
+        if (!_youtubeMasks.Contains(display)) return _options;
+        var backgroundKey = DisplayBackground.KeyFor(display, _options) ?? display;
+        var backgrounds = new Dictionary<string, DisplayBackgroundOptions>(_options.DisplayBackgrounds, StringComparer.OrdinalIgnoreCase)
+            { [backgroundKey] = new() { IsTransparent = true } };
+        var screens = new Dictionary<string, List<ScreenOptions>>(_options.DisplayScreens, StringComparer.OrdinalIgnoreCase);
+        var current = _options.ScreensFor(display);
+        if (!current.Any(screen => screen.IsBackgroundMask))
+            screens[display] = [new() { Id = "runtime-youtube-mask", Type = "background" }, .. current];
+        return _options with { DisplayBackgrounds = backgrounds, DisplayScreens = screens };
+    }
     private MainWindow[] _healthWindows = [];
     internal RenderHealth[] RendererHealth => Volatile.Read(ref _healthWindows).Select(w => w.RendererHealth).OfType<RenderHealth>().ToArray();
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -136,7 +158,7 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
     {
         _options = options;
         foreach (var window in _windows.Values)
-            window.UpdateOptions(options);
+            window.UpdateOptions(DisplayOptions(window.DisplayName));
         Refresh();
     }
     public void UpdateMediaCatalog(ScreenMediaCatalog catalog)
@@ -194,7 +216,7 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
         {
             if (_windows.ContainsKey(screen.DeviceName))
                 continue;
-            var window = new MainWindow(screen.DeviceName, _options);
+            var window = new MainWindow(screen.DeviceName, DisplayOptions(screen.DeviceName));
             window.SetStandby(_standby);
             window.UpdateMediaCatalog(_mediaCatalog);
             window.AttachCalibration(_calibration);

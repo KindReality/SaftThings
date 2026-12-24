@@ -50,169 +50,108 @@ internal static class BackgroundChecks
         finally { Directory.Delete(root, true); }
         YouTubeWatchChecks.Run();
         await OnDispatcher(ManagerChecks);
-        await OnDispatcher(LiveManagerChecks);
     }
     private static async Task ManagerChecks()
     {
-        var surface = new Surface(); var players = new List<Player>(); var reports = new List<string>(); var suppressions = new List<bool>(); int rejected = 0;
-        var options = new ExperienceOptions { TransitionInSeconds = 0, TransitionOutSeconds = 0 };
-        await using var manager = new YouTubeManager(() => options, (_, _) => Task.CompletedTask,
-            (_, value, _) => { suppressions.Add(value); return Task.CompletedTask; }, (_, _, value) => reports.Add(value), (_, _, _, _) => rejected++,
-            (request, _, _) => { var player = new Player { Value = request.Value }; players.Add(player); return player; });
-        ExperienceRequest Request(string id, string request, bool loop = true, CommandPriority priority = CommandPriority.Medium) => new() { Experience = "youtube", Value = id, RequestId = request, Loop = loop, Mute = true, Priority = priority };
-        var first = Request("L3Dp4oGkn3k", "first");
-        manager.Handle(surface, first);
-        await Task.Delay(20);
-        Check(players.Count == 0, "Browser is not launched until black has been presented.");
-        surface.Black.TrySetResult(); await Until(() => players.Count == 1);
-        Check(!surface.Fades.Contains(false), "Background remains black until YouTube reports Playing.");
-        manager.Handle(surface, first with { RequestId = "duplicate", Volume = 37 });
-        Check(players.Count == 1 && players[0].Volume == 37, "Duplicate pending playback updates settings without restarting.");
-        players[0].Playing.TrySetResult(); await Until(() => reports.Contains("youtube.playing"));
-        manager.Handle(surface, first with { RequestId = "repeat" }); await Task.Delay(10);
-        Check(players.Count == 1 && surface.Fades.Count == 2, "An already playing loop continues without another fade or browser launch.");
-        ExperienceRequest Control(string action, CommandPriority priority = CommandPriority.Medium) => new() { Experience = "youtube", Command = action, Priority = priority };
-        manager.Handle(surface, Control("pause"));
-        manager.Handle(surface, first with { RequestId = "repeat-paused" });
-        Check(players[0].Paused && players.Count == 1 && surface.Fades.Count == 2, "Pause retains the visible browser and survives repeated loop announcements.");
-        manager.SetStandby(true); manager.Refresh();
-        Check(players[0].Standby, "Standby keeps the owned browser paused and hidden during refresh.");
-        manager.SetStandby(false); manager.Refresh();
-        Check(!players[0].Standby && players[0].Paused, "Restoring standby preserves an explicit playback pause.");
-        manager.Handle(surface, Control("resume"));
-        Check(!players[0].Paused && players.Count == 1, "Resume continues the existing browser without a source replacement.");
-        manager.Handle(surface, Control("pause")); manager.Handle(surface, Control("restart"));
-        Check(!players[0].Paused && players[0].Restarts == 1 && players.Count == 1 && surface.Fades.Count == 2, "Restart seeks and resumes the same browser without another background fade.");
-        manager.Handle(surface, Request("Ifp_9qTNskA", "second")); await Until(() => players.Count == 2);
-        manager.Handle(surface, Request("qRh6PXbwsyg", "third", loop: false, priority: CommandPriority.High)); await Until(() => players.Count == 3);
-        Check(players[0].Disposed && players[1].Disposed, "Source replacement disposes older browsers, including one still waiting for playback.");
-        players[1].Playing.TrySetResult(); players[2].Playing.TrySetResult(); await Until(() => reports.Count(r => r == "youtube.playing") == 2);
-        manager.Handle(surface, first);
-        Check(rejected == 1 && players.Count == 3, "Lower priority cannot replace the current YouTube background.");
-        manager.Handle(surface, Control("pause"));
-        Check(rejected == 2 && !players[2].Paused, "Lower priority pause cannot interrupt higher priority YouTube playback.");
-        manager.Handle(surface, new() { Experience = "youtube", Command = "stop", Priority = CommandPriority.High });
-        await Until(() => reports.Contains("youtube.stopped"));
-        Check(players[2].Disposed && suppressions.Last() == false, "Stop closes only the owned browser and restores the previous background source.");
-        manager.Handle(surface, Control("resume"));
-        Check(players.Count == 3, "Resume without active playback is a harmless no-op.");
-        manager.Handle(surface, Control("restart", CommandPriority.High)); await Until(() => players.Count == 4);
-        Check(players[3].Value == "qRh6PXbwsyg", "Restart after stop reopens the last selected video.");
-        players[3].Playing.TrySetResult(); await Until(() => reports.Count(r => r == "youtube.playing") == 3);
-        manager.Handle(surface, Control("stop", CommandPriority.High)); await Until(() => reports.Count(r => r == "youtube.stopped") == 2);
-        manager.Handle(surface, first with { RequestId = "failure" }); await Until(() => players.Count == 5);
-        var fades = surface.Fades.Count;
-        players[4].Playing.TrySetException(new InvalidOperationException("YouTube error 150")); await Until(() => reports.Contains("youtube.failed"));
-        Check(players[4].Disposed && surface.Fades.Count == fades + 1 && !surface.Fades.Last() && !suppressions.Last(),
-            "A blocked YouTube video closes its player, restores the previous background, and clears black.");
-        manager.Handle(surface, first with { RequestId = "configuration-source-change" }); await Until(() => players.Count == 6);
-        await manager.ReleaseAsync(surface.DisplayName, CancellationToken.None);
-        Check(players[5].Disposed && !manager.Active(surface.DisplayName), "Selecting a configured G-Force/capture background cancels a pending YouTube source and releases its owned browser.");
-    }
-    private static async Task LiveManagerChecks()
-    {
         var surface = new Surface();
         var players = new List<Player>();
-        var reports = new List<(string Id, string Event)>();
-        var visibility = new List<(string Id, bool Visible)>();
+        var reports = new List<(string? Id, string Name)>();
+        var masks = new List<bool>();
         var suppressions = new List<bool>();
-        TaskCompletionSource? maskGate = null, visibilityGate = null;
-        int maskCalls = 0;
-        var options = new ExperienceOptions { TransitionInSeconds = 0, TransitionOutSeconds = 0 };
-        await using var manager = new YouTubeManager(() => options, (_, token) => { maskCalls++; return maskGate?.Task.WaitAsync(token) ?? Task.CompletedTask; },
-            (_, value, _) => { suppressions.Add(value); return Task.CompletedTask; }, (request, _, value) => reports.Add((request.RequestId!, value)), (_, _, _, _) => { },
-            (request, _, _) => { var player = new Player { Value = request.Value }; players.Add(player); return player; },
-            liveVideoVisibility: (request, _, value, token) => { visibility.Add((request.RequestId!, value)); return value && visibilityGate is not null ? visibilityGate.Task.WaitAsync(token) : Task.CompletedTask; });
-        ExperienceRequest Request(string id, string request) => new() { Experience = "youtube", Value = id, RequestId = request, Source = "NexusLive", Loop = false, Mute = false };
-        manager.Handle(surface, Request("L3Dp4oGkn3k", "live1"));
+        var visibility = new List<bool>();
+        var options = new ExperienceOptions();
+        await using var manager = new YouTubeManager(() => options, (_, visible) => masks.Add(visible),
+            (_, suppressed, _) => { suppressions.Add(suppressed); return Task.CompletedTask; },
+            (request, _, value) => reports.Add((request.PlaybackRequestId ?? request.RequestId, value)),
+            (_, _, _, _) => { },
+            (request, _, display, watch) =>
+            {
+                Check(display == surface.DisplayName, "Playback stays on the requested display.");
+                var player = new Player { Request = request, Watch = watch };
+                players.Add(player);
+                return player;
+            }, liveVideoVisibility: (_, _, visible, _) => { visibility.Add(visible); return Task.CompletedTask; });
+
+        ExperienceRequest Play(string video, string id, string source = "direct") =>
+            new() { Experience = "youtube", Value = video, RequestId = id, Source = source, Volume = 5, Loop = true };
+        ExperienceRequest Control(string action, string id) =>
+            new() { Experience = "youtube", Command = action, RequestId = id, PlaybackRequestId = id };
+
+        var direct = Play("AAAAAAAAAAA", "direct");
+        manager.Handle(surface, direct);
         await Until(() => players.Count == 1);
-        manager.Refresh();
-        Check(players[0].Muted && players[0].Places == 0 && visibility.Count == 0 && suppressions.Count == 0 && surface.Fades.All(fade => !fade),
-            "Live leaves the visualization visible and the muted watch page parked until confirmed playback.");
-        players[0].Playing.TrySetResult(); await Until(() => reports.Contains(("live1", "youtube.playing")));
-        Check(visibility.SequenceEqual(new[] { ("live1", true) }) && players[0].Places > 0, "Live reveals the watch page only after actual playback.");
-        players[0].CurrentStatus = "Ended"; manager.Refresh();
-        await Until(() => reports.Contains(("live1", "youtube.stopped")));
-        Check(players[0].Disposed && visibility.Last() == ("live1", false) && !manager.Active(surface.DisplayName),
-            "Natural video completion restores Spotify without retaining a browser or black fade.");
+        var embed = players[0];
+        Check(!embed.Watch && embed.Request.Mute && embed.Staged == surface.Bounds && embed.Places == 0 && masks.Count == 0,
+            "Direct requests start with a hidden, silent embed.");
+        embed.Playing.TrySetResult();
+        await Until(() => reports.Contains(("direct", "youtube.playing")));
+        Check(!embed.Muted && embed.Volume == 5 && embed.Places == 1 && masks.Last(),
+            "The confirmed embed presents at the requested volume.");
+        manager.Handle(surface, Control("pause", "direct"));
+        Check(embed.Paused, "Pause operates on the visible player.");
+        manager.Handle(surface, Control("resume", "direct"));
+        manager.Handle(surface, Control("restart", "direct"));
+        Check(!embed.Paused && embed.Restarts == 1, "Resume and restart operate on the same player.");
 
-        manager.Handle(surface, Request("Ifp_9qTNskA", "live2")); await Until(() => players.Count == 2);
-        players[1].Playing.TrySetException(new InvalidOperationException("YouTube error 150"));
-        await Until(() => reports.Contains(("live2", "youtube.failed")));
-        Check(players[1].Disposed && visibility.Last() == ("live2", false) && !visibility.Contains(("live2", true)),
-            "Startup failure leaves the Spotify visualization in place.");
+        var ambient = Play("BBBBBBBBBBB", "ambient", "NexusHA") with { Mute = true };
+        manager.Handle(surface, ambient);
+        await Until(() => players.Count == 2);
+        players[1].Playing.TrySetException(new YouTubeEmbedException(101));
+        await Until(() => players.Count == 3);
+        var watch = players[2];
+        Check(players[1].Disposed && watch.Watch && watch.Request.RequestId == "ambient" &&
+            watch.Request.Value == ambient.Value && !embed.Disposed && masks.Count == 1,
+            "Embedding rejection retries the same request on the watch page while the previous visual remains.");
+        watch.Playing.TrySetException(new YouTubeWatchException("Unavailable"));
+        await Until(() => reports.Contains(("ambient", "youtube.failed")));
+        Check(watch.Disposed && !embed.Disposed && manager.Owns(surface.DisplayName, "direct") && masks.Last(),
+            "Both attempts failing restores the previous request and visual.");
 
-        manager.Handle(surface, Request("qRh6PXbwsyg", "live3")); await Until(() => players.Count == 3);
-        players[2].Playing.TrySetResult(); await Until(() => reports.Contains(("live3", "youtube.playing")));
-        players[2].CurrentStatus = "Failed: video unavailable"; manager.Refresh();
-        await Until(() => reports.Contains(("live3", "youtube.failed")));
-        Check(players[2].Disposed && visibility.Last() == ("live3", false), "An error after readiness restores Spotify automatically.");
+        var live = Play("CCCCCCCCCCC", "live", "NexusLive") with { Loop = false };
+        manager.Handle(surface, live);
+        await Until(() => players.Count == 4);
+        players[3].Playing.TrySetException(new YouTubeEmbedException(150));
+        await Until(() => players.Count == 5);
+        Check(visibility.Count == 0 && players[4].Places == 0, "Live keeps its old visual during retry.");
+        players[4].Playing.TrySetResult();
+        await Until(() => reports.Contains(("live", "youtube.playing")));
+        Check(players[4].Muted && players[4].Places == 1 && visibility.SequenceEqual(new[] { true }) && embed.Disposed,
+            "The confirmed Live watch page shows video and stays muted for Spotify.");
+        manager.Handle(surface, Control("pause", "live"));
+        manager.Handle(surface, Control("resume", "live"));
+        Check(!players[4].Paused && players[4].Muted, "Live transport leaves watch-page audio muted.");
 
-        options = options with { YouTube = options.YouTube with { ReadyTimeoutSeconds = .05 } };
-        manager.Handle(surface, Request("L3Dp4oGkn3k", "timeout")); await Until(() => reports.Contains(("timeout", "youtube.failed")));
-        Check(players[3].Disposed && !visibility.Contains(("timeout", true)), "A playback timeout closes the hidden browser and restores the background.");
+        var newer = Play("DDDDDDDDDDD", "retry", "NexusLive") with { Loop = false };
+        manager.Handle(surface, newer);
+        await Until(() => players.Count == 6);
+        players[5].Playing.TrySetException(new YouTubeEmbedException(150));
+        await Until(() => players.Count == 7);
+        manager.Handle(surface, Control("stop", "retry"));
+        await Until(() => reports.Contains(("retry", "youtube.stopped")));
+        players[6].Playing.TrySetResult();
+        Check(players[6].Disposed && players[4].Disposed && !manager.Active(surface.DisplayName) &&
+            !reports.Contains(("retry", "youtube.playing")) && !masks.Last() && !visibility.Last(),
+            "Stop cancels the pending watch retry and restores the underlying presentation.");
 
-        options = options with { YouTube = options.YouTube with { ReadyTimeoutSeconds = 10 } };
-        manager.Handle(surface, Request("Ifp_9qTNskA", "old")); await Until(() => players.Count == 5);
-        manager.Handle(surface, Request("qRh6PXbwsyg", "new")); await Until(() => players.Count == 6);
-        players[4].Playing.TrySetException(new InvalidOperationException("Stale error"));
-        players[5].Playing.TrySetResult(); await Until(() => reports.Contains(("new", "youtube.playing")));
-        Check(players[4].Disposed && !visibility.Any(v => v.Id == "old") && !reports.Any(r => r.Id == "old"),
-            "Late failure on a superseded request cannot restore over a newer music video.");
-        Check(surface.Fades.All(fade => !fade) && suppressions.Count == 0, "Live never fades to black or stops the parked visualization process.");
-        var audio = Request("L3Dp4oGkn3k", "audio") with { Source = "NexusLiveAudio", Mute = false };
-        maskGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        visibilityGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        var beforeAudio = players.Count;
-        manager.Handle(surface, audio);
-        await Until(() => players.Count == beforeAudio + 1);
-        var audioPlayer = players.Last();
-        Check(audioPlayer.Muted && !visibility.Contains(("audio", true)), "Exclusive Live audio starts muted until confirmation.");
-        manager.Handle(surface, audio with { RequestId = "audio-duplicate", Volume = 20 });
-        Check(audioPlayer.Muted && audioPlayer.Volume == 20 && players.Count == beforeAudio + 1,
-            "A duplicate exclusive audio request updates volume while pending without unmuting or restarting playback.");
-        var beforeMask = maskCalls;
-        audioPlayer.Playing.TrySetResult();
-        await Until(() => maskCalls > beforeMask);
-        Check(audioPlayer.Muted && !reports.Contains(("audio", "youtube.playing")), "Exclusive audio remains muted while mask preparation is pending.");
-        maskGate.TrySetResult();
-        await Until(() => visibility.Contains(("audio", true)));
-        manager.Handle(surface, audio with { RequestId = "audio-visibility-duplicate", Volume = 30 });
-        Check(audioPlayer.Muted && audioPlayer.Volume == 30 && audioPlayer.Restarts == 0,
-            "Exclusive audio remains muted throughout its visibility transition, even on a duplicate request.");
-        visibilityGate.TrySetResult();
-        await Until(() => reports.Contains(("audio", "youtube.playing")) && !audioPlayer.Muted);
-        Check(audioPlayer.Volume == 30 && audioPlayer.Restarts == 0 && !audioPlayer.Disposed && players.Count == beforeAudio + 1,
-            "Exclusive Live video unmutes only after confirmation and continues without seeking or restarting.");
-        maskGate = visibilityGate = null;
-        audioPlayer.CurrentStatus = "Ended"; manager.Refresh();
-        await Until(() => reports.Contains(("audio", "youtube.stopped")));
-
-        maskGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        var beforeFailedMask = players.Count;
-        manager.Handle(surface, audio with { RequestId = "audio-mask-failure", Value = "Ifp_9qTNskA" });
-        await Until(() => players.Count == beforeFailedMask + 1);
-        var failedMaskPlayer = players.Last();
-        failedMaskPlayer.Playing.TrySetResult();
-        maskGate.TrySetException(new InvalidOperationException("Mask not available"));
-        await Until(() => reports.Contains(("audio-mask-failure", "youtube.failed")));
-        Check(failedMaskPlayer.Muted && failedMaskPlayer.Restarts == 0 && failedMaskPlayer.Disposed &&
-            !visibility.Contains(("audio-mask-failure", true)) && !reports.Contains(("audio-mask-failure", "youtube.playing")),
-            "Mask failure disposes the still-muted exclusive player before fallback can begin.");
+        manager.Handle(surface, Play("EEEEEEEEEEE", "missing"));
+        await Until(() => players.Count == 8);
+        players[7].Playing.TrySetException(new YouTubeEmbedException(100));
+        await Until(() => reports.Contains(("missing", "youtube.failed")));
+        Check(players.Count == 8 && players[7].Disposed, "Other YouTube errors do not retry on a watch page.");
     }
     private sealed class Surface : IBackgroundSurface
     {
         public string DisplayName => "DISPLAY"; public Rectangle Bounds => new(0, 0, 1920, 1080); public nint Handle => 0; public bool Available => true;
-        internal readonly TaskCompletionSource Black = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal readonly List<bool> Fades = [];
-        public Task FadeAsync(bool fadeOut, double seconds, CancellationToken token) { Fades.Add(fadeOut); return fadeOut ? Black.Task.WaitAsync(token) : Task.CompletedTask; }
+        public Task FadeAsync(bool fadeOut, double seconds, CancellationToken token) => Task.CompletedTask;
     }
     private sealed class Player : IYouTubePlayer
     {
         internal readonly TaskCompletionSource Playing = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal bool Disposed, Standby, Paused, Muted; internal double Volume; internal int Restarts, Places; internal string Value = "", CurrentStatus = "Playing";
+        internal bool Disposed, Standby, Paused, Muted; internal double Volume; internal int Restarts, Places; internal string CurrentStatus = "Playing";
+        internal required ExperienceRequest Request; internal bool Watch; internal Rectangle Staged;
         public string Status => CurrentStatus; public bool HasExited => Disposed;
         public Task WaitPlayingAsync(CancellationToken token) => Playing.Task.WaitAsync(token);
+        public void Stage(Rectangle bounds) => Staged = bounds;
         public void Place(Rectangle bounds, nint experience) { if (Playing.Task.IsCompletedSuccessfully) Places++; }
         public void Update(bool loop, bool mute, double volume) { Volume = volume; Muted = mute; }
         public void SetStandby(bool standby) => Standby = standby;

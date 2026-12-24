@@ -44,7 +44,7 @@ internal sealed record YouTubeVideo(string Id)
           }finally{settingsBusy=false;}
         }
         setInterval(()=>settings().catch(()=>{}),500);
-        function report(state){fetch('{{route}}report?state='+encodeURIComponent(state)+'&time='+encodeURIComponent(player?.getCurrentTime?.()||0)).catch(()=>{});}
+        function report(state){fetch('{{route}}report?state='+encodeURIComponent(state)+'&time='+encodeURIComponent(player?.getCurrentTime?.()||0)+'&duration='+encodeURIComponent(player?.getDuration?.()||0)).catch(()=>{});}
         function onYouTubeIframeAPIReady(){player=new YT.Player('player',{
           width:'100%',height:'100%',videoId:'{{Id}}',playerVars:{autoplay:1,playsinline:1,origin:'{{origin}}',loop:{{(loop ? 1 : 0)}},playlist:'{{Id}}'},
           events:{onReady:e=>{e.target.setVolume({{volume}});{{(mute ? "e.target.mute();" : "e.target.unMute();")}}e.target.playVideo();report('Ready');},

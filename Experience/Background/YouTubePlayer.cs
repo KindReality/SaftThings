@@ -8,6 +8,12 @@ using PhotoBooth.Networking;
 
 namespace Experience;
 
+internal sealed class YouTubeEmbedException(int code) : InvalidOperationException("YouTube error " + code)
+{
+    internal int Code => code;
+    internal bool EmbeddingDisabled => Code is 101 or 150;
+}
+
 internal interface IYouTubePlayer : IAsyncDisposable
 {
     string Status { get; }
@@ -16,6 +22,7 @@ internal interface IYouTubePlayer : IAsyncDisposable
     double? DurationSeconds => null;
     Exception? Failure => null;
     Task WaitPlayingAsync(CancellationToken cancellation);
+    void Stage(Rectangle bounds);
     void Place(Rectangle bounds, nint experience);
     void Update(bool loop, bool mute, double volume);
     void SetPaused(bool paused);
@@ -37,14 +44,21 @@ internal sealed class YouTubePlayer : IYouTubePlayer
     private readonly BackgroundBrowser _browser;
     private bool _disposed;
     private bool _paused, _standby;
-    private double _position;
+    private Rectangle? _stageBounds;
+    private volatile Exception? _failure;
+    private double _position, _duration;
     internal double PositionSeconds => Volatile.Read(ref _position);
     double? IYouTubePlayer.PositionSeconds => PositionSeconds;
     internal int ProcessId => _browser.ProcessId;
     public string Status => _status;
     public bool HasExited => _disposed || _browser.HasExited;
+    public Exception? Failure => _failure;
+    public double? DurationSeconds
+    {
+        get { var duration = Volatile.Read(ref _duration); return duration > 0 ? duration : null; }
+    }
 
-    internal YouTubePlayer(ExperienceRequest request, YouTubeOptions options, string display)
+    internal YouTubePlayer(ExperienceRequest request, YouTubeOptions options, string display, int bank = 0)
     {
         var video = YouTubeVideo.Parse(request.Value);
         _settings = new(request.Loop, request.Mute, request.VolumePercent, false);
@@ -54,7 +68,7 @@ internal sealed class YouTubePlayer : IYouTubePlayer
         {
             var root = string.IsNullOrWhiteSpace(options.BrowserProfileDirectory) ? Path.Combine(ApplicationPaths.DataRoot(), "YouTube", "BrowserProfiles") : Path.GetFullPath(Environment.ExpandEnvironmentVariables(options.BrowserProfileDirectory));
             var name = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(display.ToUpperInvariant())))[..16];
-            _browser = new(options.ExecutablePath, Path.Combine(root, name), _server.Origin + _route);
+            _browser = new(options.ExecutablePath, Path.Combine(root, bank == 0 ? name : name + "-staging"), _server.Origin + _route, null, [], startParked: true);
         }
         catch { _ = _server.DisposeAsync(); throw; }
     }
@@ -70,22 +84,29 @@ internal sealed class YouTubePlayer : IYouTubePlayer
             {
                 _status = state[..Math.Min(state.Length, 160)];
                 if (state == "Playing") _playing.TrySetResult();
-                if (state.StartsWith("YouTube error", StringComparison.Ordinal) || state.StartsWith("Autoplay blocked", StringComparison.Ordinal))
-                    _playing.TrySetException(new InvalidOperationException(state));
+                if (state.StartsWith("YouTube error ", StringComparison.Ordinal) && int.TryParse(state.AsSpan(14), out var code))
+                    _playing.TrySetException(_failure = new YouTubeEmbedException(code));
+                else if (state.StartsWith("Autoplay blocked", StringComparison.Ordinal))
+                    _playing.TrySetException(_failure = new InvalidOperationException(state));
             }
             if (query.TryGetValue("time", out var time) && double.TryParse(time, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var position) && double.IsFinite(position) && position >= 0)
                 Interlocked.Exchange(ref _position, position);
+            if (query.TryGetValue("duration", out var rawDuration) && double.TryParse(rawDuration, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var duration) && double.IsFinite(duration) && duration > 0)
+                Interlocked.Exchange(ref _duration, duration);
             return ("text/plain", [79, 75]);
         }
         return ("text/plain", []);
     }
     public async Task WaitPlayingAsync(CancellationToken cancellation)
     {
-        while (!_playing.Task.IsCompleted)
+        while (!_playing.Task.IsCompleted || !_browser.HasWindow && !_playing.Task.IsFaulted)
         {
             cancellation.ThrowIfCancellationRequested();
             if (HasExited) throw new InvalidOperationException("The owned YouTube browser exited before playback started. Close any other browser using its dedicated profile.");
-            await Task.WhenAny(_playing.Task, Task.Delay(100, cancellation));
+            if (_playing.Task.IsCompleted) await Task.Delay(75, cancellation);
+            else await Task.WhenAny(_playing.Task, Task.Delay(75, cancellation));
+            if (!_standby) _browser.Park(_stageBounds);
         }
         await _playing.Task.WaitAsync(cancellation);
     }
@@ -103,6 +124,7 @@ internal sealed class YouTubePlayer : IYouTubePlayer
         _standby = standby; _settings = _settings with { Paused = _paused || _standby };
         _browser.SetStandby(standby);
     }
+    public void Stage(Rectangle bounds) => _stageBounds = bounds;
     public void Place(Rectangle bounds, nint experience) => _browser.Place(bounds, experience);
     public async ValueTask DisposeAsync()
     {

@@ -3,7 +3,7 @@ using Experience;
 internal static class YouTubeWatchChecks
 {
     private static readonly YouTubeWatchSample Playing = new(true, true, false, false, true, false, false, true, 1, false,
-        Page: "watch", Player: true, FullscreenEnabled: true, Focused: true);
+        Page: "watch", Player: true);
 
     internal static void Run()
     {
@@ -42,46 +42,8 @@ internal static class YouTubeWatchChecks
         Check(diagnostic.NotReadyReason(Playing with { Target = false, Page = "signin" }).Contains("sign-in"), "Sign-in is actionable.");
         Check(diagnostic.NotReadyReason(Playing with { Player = false }).Contains("initialize its player"), "Missing player is actionable.");
         Check(diagnostic.NotReadyReason(Playing with { Advertisement = true }).Contains("advertisement"), "Advertisement is actionable.");
-        Check(diagnostic.NotReadyReason(Playing with { Fullscreen = false, FullscreenFailure = "NotAllowedError" }).Contains("authorization"),
-            "Rejected fullscreen authorization is actionable.");
-        Check(!diagnostic.NotReadyReason(Playing with { Fullscreen = false, FullscreenFailure = "unsafe arbitrary text" }).Contains("unsafe"),
-            "Provider text is excluded from diagnostics.");
-        diagnostic.Observe(Playing with { Fullscreen = false }, TimeSpan.Zero, false, false);
-        diagnostic.Observe(Playing with { Fullscreen = false, Position = 2 }, TimeSpan.FromSeconds(1), false, false);
-        Check(diagnostic.NotReadyReason(Playing with { Fullscreen = false }).Contains("advanced but fullscreen"), "Progress and fullscreen are distinguished.");
-        Check(diagnostic.NotReadyReason(Playing with { Hidden = true }).Contains("hidden"), "Hidden staging is actionable.");
-        var blocked = Playing with { Fullscreen = false, FullscreenAttempted = true, FullscreenFailure = "TypeError" };
-        var fallback = new YouTubeWatchPlayback();
-        fallback.Observe(blocked, TimeSpan.Zero, false, false);
-        Check(fallback.NextFullscreenGesture(blocked, TimeSpan.Zero, false) is null, "A fallback gesture waits for verified video progress.");
-        blocked = blocked with { Position = 2 };
-        fallback.Observe(blocked, TimeSpan.FromSeconds(1), false, false);
-        Check(fallback.NextFullscreenGesture(blocked with { Advertisement = true }, TimeSpan.FromSeconds(1), false) is null,
-            "A fullscreen gesture never targets an advertisement.");
-        Check(fallback.NextFullscreenGesture(blocked with { Page = "consent" }, TimeSpan.FromSeconds(1), false) is null &&
-            fallback.NextFullscreenGesture(blocked with { Page = "signin" }, TimeSpan.FromSeconds(1), false) is null &&
-            fallback.NextFullscreenGesture(blocked with { Target = false }, TimeSpan.FromSeconds(1), false) is null,
-            "A fullscreen gesture never targets consent, sign-in, or another video.");
-        Check(fallback.NextFullscreenGesture(blocked, TimeSpan.FromSeconds(1), true) is null &&
-            fallback.NextFullscreenGesture(blocked with { Paused = true }, TimeSpan.FromSeconds(1), false) is null,
-            "A fullscreen gesture never acts on intentionally or unexpectedly paused media.");
-        Check(fallback.NextFullscreenGesture(blocked, TimeSpan.FromSeconds(1), false) == YouTubeFullscreenGesture.PlayerShortcut,
-            "A rejected fullscreen request tries the trusted player shortcut when the video advances.");
-        blocked = blocked with { Position = 3 };
-        fallback.Observe(blocked, TimeSpan.FromSeconds(2), false, false);
-        Check(fallback.NextFullscreenGesture(blocked, TimeSpan.FromSeconds(2), false) is null, "A later attempt is delayed to allow fullscreen to enter.");
-        blocked = blocked with { Position = 4 };
-        fallback.Observe(blocked, TimeSpan.FromSeconds(3), false, false);
-        Check(fallback.NextFullscreenGesture(blocked, TimeSpan.FromSeconds(3), false) == YouTubeFullscreenGesture.FullscreenButton,
-            "One final attempt uses the actual fullscreen button.");
-        blocked = blocked with { Position = 5 };
-        fallback.Observe(blocked, TimeSpan.FromSeconds(6), false, false);
-        Check(fallback.NextFullscreenGesture(blocked, TimeSpan.FromSeconds(6), false) is null && !fallback.Ready,
-            "Two gestures exhaust fallback without falsely confirming playback.");
-        fallback.Observe(Playing with { Position = 6 }, TimeSpan.FromSeconds(7), false, false);
-        fallback.Observe(Playing with { Position = 7 }, TimeSpan.FromSeconds(8), false, false);
-        Check(fallback.Ready && fallback.NextFullscreenGesture(blocked, TimeSpan.FromSeconds(8), false) is null,
-            "Verified fullscreen progress is required and receives no further toggle.");
+        Check(diagnostic.NotReadyReason(Playing with { Fullscreen = false }).Contains("owned display window"),
+            "A player that does not fill the owned window is actionable.");
         Console.WriteLine("PASS: YouTube watch fullscreen readiness, actual progress, pause, completion and failure detection.");
     }
 
