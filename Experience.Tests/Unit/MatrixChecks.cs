@@ -54,6 +54,7 @@ internal static class MatrixChecks
             catch (IOException) { Check(true, "A routing mismatch fails instead of reporting success."); }
         }
         DenonChecks();
+        await DenonRampWorkerChecks();
         await WorkerChecks(options);
         await NetworkChecks(options);
     }
@@ -91,7 +92,11 @@ internal static class MatrixChecks
         DenonState Execute(string action, decimal? db = null, decimal? threshold = null) =>
             (DenonState)denon.Execute(new("denon", action, [], db, StereoThresholdDb: threshold), _ => true, CancellationToken.None);
         Check(Execute("volume_down").VolumeDb == -1 && volume == "MV79" && Execute("volume_up").VolumeDb == -.5m, "Receiver volume steps use verified half-dB readback.");
-        Check(Execute("volume_set", -20.5m).VolumeDb == -20.5m && volume == "MV595", "Receiver absolute volume uses the model's correct serial encoding.");
+        writes.Clear();
+        Check(Execute("volume_set", -20.5m).VolumeDb == -20.5m && volume == "MV595" &&
+            writes.Where(command => command.StartsWith("MV") && command != "MV?").SequenceEqual(
+                Enumerable.Range(1, 40).Select(step => DenonReceiver.VolumeCommand(-.5m - step * .5m))),
+            "An absolute volume reduction ramps in confirmed half-dB steps to the exact setting.");
         Check(Execute("mute_toggle").Muted == true && Execute("mute_off").Muted == false, "Receiver mute responds to state-based commands.");
         Check(!Execute("power_off").Power && Execute("power_on").Power, "Receiver standby and power on use explicit commands with readback.");
         Check(writes.All(command => !command.StartsWith("MS")), "Legacy volume, mute, and power never write or query listening mode.");
@@ -115,7 +120,7 @@ internal static class MatrixChecks
         writes.Clear();
         var atThreshold = Execute("volume_set", -10m, -10m);
         Check(atThreshold.VolumeDb == -10m && atThreshold.SoundMode == "STEREO" &&
-            writes.SequenceEqual(["PW?", "MV?", "MU?", "MV70", "PW?", "MV?", "MU?", "MS?", "MSSTEREO", "MS?"]),
+            writes.TakeLast(7).SequenceEqual(["MV70", "PW?", "MV?", "MU?", "MS?", "MSSTEREO", "MS?"]),
             "Exactly −10 dB uses stereo, with verified volume before the mode write and verified mode after it.");
         writes.Clear();
         var aboveThreshold = Execute("volume_set", -9.5m, -10m);
@@ -128,14 +133,14 @@ internal static class MatrixChecks
         writes.Clear();
         var belowThreshold = Execute("volume_set", -10.5m, -10m);
         Check(belowThreshold.VolumeDb == -10.5m && belowThreshold.SoundMode == "STEREO" &&
-            writes.SequenceEqual(["PW?", "MV?", "MU?", "MV695", "PW?", "MV?", "MU?", "MS?", "MSSTEREO", "MS?"]),
+            writes.SequenceEqual(["PW?", "MV?", "MU?", "MV70", "MV?", "MV695", "PW?", "MV?", "MU?", "MS?", "MSSTEREO", "MS?"]),
             "Lowering the verified volume across the threshold returns to stereo.");
 
         writes.Clear();
         acceptVolume = false;
         try { Execute("volume_set", -9.5m, -10m); throw new Exception("An unconfirmed volume was accepted."); }
         catch (IOException)
-        { Check(writes.Contains("MV705") && writes.All(command => !command.StartsWith("MS")), "An unconfirmed volume cannot change listening mode."); }
+        { Check(writes.Contains("MV70") && !writes.Contains("MV705") && writes.All(command => !command.StartsWith("MS")), "An unconfirmed step stops the ramp before another volume or listening-mode write."); }
         acceptVolume = true;
         acceptMode = false;
         writes.Clear();
@@ -145,6 +150,52 @@ internal static class MatrixChecks
             Check(volume == "MV705" && mode == "MSSTEREO" && writes.TakeLast(3).SequenceEqual(["MS?", "MS5CH STEREO", "MS?"]),
                 "A mode write rejected by the receiver is detected on readback and cannot report success.");
         }
+
+        volume = "MV99";
+        writes.Clear();
+        Check(Execute("volume_set", 18m).VolumeDb == 18m &&
+            writes.Count(command => command.StartsWith("MV") && command != "MV?") is > 1 and <= 40,
+            "A full-range ramp leaves minimum progressively and bounds the total number of serial writes.");
+    }
+
+    private static async Task DenonRampWorkerChecks()
+    {
+        var results = new ConcurrentQueue<ExternalDeviceResult>();
+        var writes = new ConcurrentQueue<decimal>();
+        var volume = "MV50";
+        using var releaseFirstStep = new ManualResetEventSlim();
+        var receiver = new DenonReceiver("COM5", (command, token) =>
+        {
+            if (command == "PW?") return "PWON";
+            if (command == "MV?") return volume;
+            if (command == "MU?") return "MUOFF";
+            if (DenonReceiver.TryParseVolume(command, out var db) && db is decimal level)
+            {
+                volume = command;
+                writes.Enqueue(level);
+                if (writes.Count == 1) releaseFirstStep.Wait(token);
+            }
+            return command;
+        });
+        await using var manager = new ExternalDeviceManager(results.Enqueue, _ => receiver);
+        manager.Apply([new() { Name = "denon", Port = "COM5", Type = ExternalDeviceOptions.Denon }]);
+        await Until(() => manager.Snapshot().Single().Available);
+        BroadcastEnvelope Target(string id, decimal db) => Request("status", id) with
+        {
+            Body = JsonSerializer.SerializeToElement(new { experience = "device", peripheral = "denon", command = "volume_set", volumeDb = db })
+        };
+        manager.Submit(Target("first", -20m));
+        try
+        {
+            await Until(() => !writes.IsEmpty);
+            manager.Submit(Target("second", -35m));
+        }
+        finally { releaseFirstStep.Set(); }
+        await Until(() => results.Count == 2);
+        Check(writes.Take(2).SequenceEqual([-29.5m, -30m]) && writes.Last() == -35m &&
+            results.Single(r => r.Request.RequestId == "first").Outcome == "Superseded" &&
+            results.Single(r => r.Request.RequestId == "second").Outcome == "Completed",
+            "A new receiver target reverses the ramp from the last verified step instead of finishing the superseded target.");
     }
 
     private static async Task NetworkChecks(ExternalDeviceOptions options)

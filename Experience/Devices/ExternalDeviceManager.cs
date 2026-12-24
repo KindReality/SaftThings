@@ -94,6 +94,7 @@ internal sealed class ExternalDeviceManager(Action<ExternalDeviceResult> report,
         private readonly Queue<Job> _queue = new();
         private readonly long[] _latest = new long[4];
         private long _sequence;
+        private long _latestVolumeAction;
         private bool _stopped;
         private ExternalDeviceHealth _health;
         internal ExternalDeviceHealth Health => Volatile.Read(ref _health);
@@ -117,6 +118,9 @@ internal sealed class ExternalDeviceManager(Action<ExternalDeviceResult> report,
                 {
                     var sequence = ++_sequence;
                     foreach (var route in command.Routes) _latest[route.Output - 1] = sequence;
+                    if (Options.Type == ExternalDeviceOptions.Denon && command.Command is
+                        "volume_set" or "volume_up" or "volume_down" or "mute_on" or "mute_toggle" or "power_off")
+                        _latestVolumeAction = sequence;
                     _queue.Enqueue(new(request, command, sequence));
                     if (_signal.CurrentCount == 0) _signal.Release();
                 }
@@ -128,6 +132,10 @@ internal sealed class ExternalDeviceManager(Action<ExternalDeviceResult> report,
         private bool Current(Job job, MatrixRoute route)
         {
             lock (_gate) return !_stopped && !job.Request.IsExpired(DateTimeOffset.UtcNow) && _latest[route.Output - 1] == job.Sequence;
+        }
+        private bool LatestVolumeTarget(Job job)
+        {
+            lock (_gate) return job.Sequence == _latestVolumeAction;
         }
         private void Report(ExternalDeviceResult result)
         {
@@ -176,14 +184,20 @@ internal sealed class ExternalDeviceManager(Action<ExternalDeviceResult> report,
                         { Report(new(job.Request, Options.Name, job.Command.Command, "Failed", Health.State, "Device unavailable or command expired.")); continue; }
                         if (job.Command.Command == "route" && job.Command.Routes.All(r => !Current(job, r)))
                         { Report(new(job.Request, Options.Name, job.Command.Command, "Superseded", Health.State, "Newer routing command received.")); continue; }
+                        var volumeTarget = job.Command.Command == "volume_set";
+                        if (volumeTarget && !LatestVolumeTarget(job))
+                        { Report(new(job.Request, Options.Name, job.Command.Command, "Superseded", Health.State, "Newer receiver command received.")); continue; }
                         try
                         {
-                            var state = driver.Execute(job.Command, r => Current(job, r), _stop.Token);
+                            var state = volumeTarget && driver is DenonReceiver receiver
+                                ? receiver.Execute(job.Command, () => LatestVolumeTarget(job) && !job.Request.IsExpired(DateTimeOffset.UtcNow), _stop.Token)
+                                : driver.Execute(job.Command, r => Current(job, r), _stop.Token);
                             SetState(true, state, null);
                             var expired = job.Request.IsExpired(DateTimeOffset.UtcNow);
-                            var superseded = job.Command.Routes.Any(r => !Current(job, r));
+                            var superseded = volumeTarget ? !LatestVolumeTarget(job) : job.Command.Routes.Any(r => !Current(job, r));
                             Report(new(job.Request, Options.Name, job.Command.Command, expired ? "Failed" : superseded ? "Superseded" : "Completed", state,
-                                expired ? "Command expired during execution; read back the current routing." : superseded ? "A newer route replaced one or more requested outputs." : null));
+                                expired ? "Command expired during execution; read back the current device state." :
+                                superseded ? (volumeTarget ? "Newer receiver command received." : "A newer route replaced one or more requested outputs.") : null));
                         }
                         catch (OperationCanceledException) when (_stop.IsCancellationRequested)
                         { Report(new(job.Request, Options.Name, job.Command.Command, "Failed", Health.State, "Device stopped during execution.")); break; }

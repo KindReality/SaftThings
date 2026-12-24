@@ -14,6 +14,8 @@ internal sealed class DenonReceiver(string port, Func<string, CancellationToken,
 {
     private const string Stereo = "MSSTEREO";
     private const string FiveChannelStereo = "MS5CH STEREO";
+    private const int RampIntervalMilliseconds = 150;
+    private const int MaximumRampSteps = 40;
     private SerialPort? _serial;
 
     public ExternalDeviceState Start(CancellationToken token)
@@ -30,7 +32,10 @@ internal sealed class DenonReceiver(string port, Func<string, CancellationToken,
         return Read(token);
     }
 
-    public ExternalDeviceState Execute(ExternalDeviceCommand command, Func<MatrixRoute, bool> isCurrent, CancellationToken token)
+    public ExternalDeviceState Execute(ExternalDeviceCommand command, Func<MatrixRoute, bool> isCurrent, CancellationToken token) =>
+        Execute(command, () => true, token);
+
+    internal DenonState Execute(ExternalDeviceCommand command, Func<bool> isVolumeTargetCurrent, CancellationToken token)
     {
         var state = Read(token);
         if (command.Command == "status") return state;
@@ -59,9 +64,15 @@ internal sealed class DenonReceiver(string port, Func<string, CancellationToken,
             if (state.Muted != muted) throw new IOException("Denon mute readback did not match the request.");
             return state;
         }
+        if (command.Command == "volume_set")
+        {
+            var target = command.VolumeDb ?? throw new ArgumentException("A volume is required.");
+            state = RampVolume(state, target, isVolumeTargetCurrent, token);
+            return isVolumeTargetCurrent() && command.StereoThresholdDb is decimal threshold
+                ? ConfirmStereoMode(state, threshold, token) : state;
+        }
         decimal? desired = command.Command switch
         {
-            "volume_set" => command.VolumeDb ?? throw new ArgumentException("A volume is required."),
             "volume_up" => state.VolumeDb is decimal current ? Math.Min(18, current + .5m) : -80,
             "volume_down" => state.VolumeDb > -80 ? state.VolumeDb - .5m : null,
             _ => throw new ArgumentException("Unsupported Denon command.")
@@ -73,18 +84,42 @@ internal sealed class DenonReceiver(string port, Func<string, CancellationToken,
             state = Read(token);
             if (desired != state.VolumeDb) throw new IOException("Denon volume readback did not match the request.");
         }
-        return command.StereoThresholdDb is decimal threshold ? ConfirmStereoMode(state, threshold, token) : state;
+        return state;
+    }
+
+    private DenonState RampVolume(DenonState state, decimal target, Func<bool> isCurrent, CancellationToken token)
+    {
+        _ = VolumeCommand(target); // Validate before sending any intermediate level.
+        var start = state.VolumeDb ?? -80m; // The separate minimum setting is below the numeric scale.
+        // Half-dB steps for typical adjustments, with a bounded number of writes for large moves.
+        var step = Math.Max(.5m, Math.Ceiling(Math.Abs(target - start) * 2 / MaximumRampSteps) / 2);
+        while (state.VolumeDb != target && isCurrent())
+        {
+            var current = state.VolumeDb ?? -80m;
+            var next = current < target ? Math.Min(target, current + step) : Math.Max(target, current - step);
+            Send(VolumeCommand(next), token);
+            Pause(token, RampIntervalMilliseconds);
+            state = next == target ? Read(token) : state with { VolumeDb = ReadVolume(token) };
+            if (state.VolumeDb != next) throw new IOException("Denon volume readback did not match the ramp step.");
+        }
+        token.ThrowIfCancellationRequested();
+        return state;
     }
 
     private DenonState Read(CancellationToken token)
     {
         var power = Query("PW?", reply => reply is "PWON" or "PWSTANDBY", token) == "PWON";
         if (!power) return new(false, null, null);
-        var volume = Query("MV?", reply => reply.StartsWith("MV", StringComparison.Ordinal) &&
-            TryParseVolume(reply, out _), token);
-        _ = TryParseVolume(volume, out var db);
+        var volume = ReadVolume(token);
         var mute = Query("MU?", reply => reply is "MUON" or "MUOFF", token) == "MUON";
-        return new(true, db, mute);
+        return new(true, volume, mute);
+    }
+
+    private decimal? ReadVolume(CancellationToken token)
+    {
+        var volume = Query("MV?", reply => TryParseVolume(reply, out _), token);
+        _ = TryParseVolume(volume, out var db);
+        return db;
     }
 
     private DenonState ConfirmStereoMode(DenonState state, decimal thresholdDb, CancellationToken token)
