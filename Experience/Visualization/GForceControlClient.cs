@@ -13,6 +13,7 @@ internal sealed class GForceControlClient : IDisposable
 {
     private const int HeaderLength = 76, MaximumPayload = 1024 * 1024;
     private const int NowPlayingOverlayId = 1396786772; // Reserved for Experience's song information.
+    internal const int NowPlayingDurationSeconds = 3600;
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private readonly TcpClient _socket;
     private readonly NetworkStream _stream;
@@ -108,7 +109,7 @@ internal sealed class GForceControlClient : IDisposable
         // Each line is independently quoted. The only escaped line break is ours.
         var literal = Quote(title);
         if (artist.Length != 0) literal = literal[..^1] + "\\r" + Quote(artist)[1..];
-        return ExecuteAsync($"StartTextOverlay( {literal}, \"\", 24, 0.7, 8, 1.3, 0.5, 0.85, -1.5, {NowPlayingOverlayId} );", token);
+        return ExecuteAsync($"StartTextOverlay( {literal}, \"\", 24, 0.7, {NowPlayingDurationSeconds}, 1.3, 0.5, 0.85, -1.5, {NowPlayingOverlayId} );", token);
     }
     internal async Task<bool> EnterFullscreenAsync(CancellationToken token)
     {

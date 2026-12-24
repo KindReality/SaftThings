@@ -25,9 +25,12 @@ for process ownership and startup retries if the listener is not yet ready.
 
 When Experience displays Spotify's G-Force visualization, it reads the active local
 Windows Spotify media session every two seconds. A changed song displays its title and
-artist near the bottom center with a short fade in, eight seconds of visibility and a
-fade out. Pausing, stopping or switching away clears the reserved text overlay. The
-music, visualization effects and other overlays continue independently.
+artist near the bottom center with a short fade in and remains visible until the song
+changes. Pausing retains the current song information. Stopping, losing the current
+local media session or hiding the visualization clears the reserved text overlay.
+The music, visualization effects and other overlays continue independently. G-Force
+5.8.3 requires a positive text duration; Experience uses 3,600 seconds and refreshes
+before that duration expires for long or paused tracks.
 
 The installed `Scripts/Script Command Reference.py` documents `StartTextOverlay`
 and `KillOverlay`. Native text and Unicode were verified in G-Force 5.8.3. Song labels

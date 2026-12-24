@@ -13,7 +13,7 @@ internal interface ISpotifyApplication
     void StartMinimized(SpotifyOptions options);
 }
 
-internal sealed record SpotifyLocalTrack(string Title, string Artist, string Album);
+internal sealed record SpotifyLocalTrack(string Title, string Artist);
 
 internal sealed class SpotifyApplication : ISpotifyApplication
 {
@@ -58,25 +58,28 @@ internal sealed class SpotifyApplication : ISpotifyApplication
         if (!applied) throw new InvalidOperationException("Spotify did not accept that playback command.");
     }
 
-    // Reads the Windows session's actual playing media. Null means no playing
-    // Spotify session with a usable title; broker failures propagate to the caller.
-    internal static async Task<SpotifyLocalTrack?> ReadPlayingTrackAsync(CancellationToken token)
+    // Reads the Windows session's current media. Retain paused tracks, preferring
+    // a playing session when available. Broker failures propagate to the caller.
+    internal static async Task<SpotifyLocalTrack?> ReadCurrentTrackAsync(CancellationToken token)
     {
         var manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask(token).ConfigureAwait(false);
+        SpotifyLocalTrack? paused = null;
         foreach (var session in manager.GetSessions().Where(IsSpotifySession))
         {
             token.ThrowIfCancellationRequested();
-            if (session.GetPlaybackInfo().PlaybackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
+            if (session.GetPlaybackInfo().PlaybackStatus is not (GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing or GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused))
                 continue;
 
             var media = await session.TryGetMediaPropertiesAsync().AsTask(token).ConfigureAwait(false);
             var title = NormalizeMediaLabel(media?.Title);
-            if (title.Length == 0 || session.GetPlaybackInfo().PlaybackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
-                continue;
+            if (title.Length == 0) continue;
 
-            return new(title, NormalizeMediaLabel(media?.Artist), NormalizeMediaLabel(media?.AlbumTitle));
+            var track = new SpotifyLocalTrack(title, NormalizeMediaLabel(media?.Artist));
+            var status = session.GetPlaybackInfo().PlaybackStatus;
+            if (status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing) return track;
+            if (status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused) paused ??= track;
         }
-        return null;
+        return paused;
     }
 
     private static bool IsSpotifySession(GlobalSystemMediaTransportControlsSession session) =>

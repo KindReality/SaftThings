@@ -30,7 +30,8 @@ internal sealed class VisualizationManager : IAsyncDisposable
         public Exception? ControlFailure;
         public bool Polling;
         public SpotifyLocalTrack? NowPlaying;
-        public DateTimeOffset NextTrackCheck;
+        public DateTimeOffset NextTrackCheck, NowPlayingRefreshAt;
+        public bool NowPlayingDirty;
         public bool NowPlayingWarning;
         public string? ActiveRequestId;
         public readonly SemaphoreSlim Operations = new(1);
@@ -63,12 +64,20 @@ internal sealed class VisualizationManager : IAsyncDisposable
         if (standby && !_standby) _standbyAt = DateTimeOffset.UtcNow;
         var excluded = !standby && _standby ? DateTimeOffset.UtcNow - _standbyAt : TimeSpan.Zero;
         _standby = standby;
-        foreach (var instance in _instances.Values)
+        foreach (var (display, instance) in _instances)
         {
             if (excluded > TimeSpan.Zero) { instance.Started += excluded; instance.RetryAt += excluded; }
             instance.Standby = standby;
             if (instance.Owner is not { } owner) continue;
-            if (standby) GForceWindow.Hide(owner.Process.Id);
+            if (standby)
+            {
+                GForceWindow.Hide(owner.Process.Id);
+                if (!instance.Polling && (instance.NowPlaying is not null || instance.NowPlayingDirty))
+                {
+                    instance.Polling = true;
+                    _tasks.Run(_ => PollControlAsync(display, instance), "Clear hidden visualization song information");
+                }
+            }
         }
     }
     internal int[] ProcessIds => _instances.Values.Where(i => i.Owner is not null).Select(i => i.Owner!.Process.Id).ToArray();
@@ -137,6 +146,8 @@ internal sealed class VisualizationManager : IAsyncDisposable
                     state.Rejected = null;
                     state.NowPlaying = null;
                     state.NextTrackCheck = default;
+                    state.NowPlayingRefreshAt = default;
+                    state.NowPlayingDirty = false;
                     state.NowPlayingWarning = false;
                     Configure(window.DisplayName, state, options.Visualization);
                     Telemetry.Info("VisualizationStarting", new
@@ -328,9 +339,12 @@ internal sealed class VisualizationManager : IAsyncDisposable
         bool acquired = false;
         try
         {
-            await instance.Operations.WaitAsync(token); acquired = true;
-            if (instance.Client is not null && await instance.Client.EnsureAutomaticChangesOffAsync(token))
-                Telemetry.Info("VisualizationAutomaticChangesDisabled", new { DisplayName = display });
+            if (!_standby)
+            {
+                await instance.Operations.WaitAsync(token); acquired = true;
+                if (instance.Client is not null && await instance.Client.EnsureAutomaticChangesOffAsync(token))
+                    Telemetry.Info("VisualizationAutomaticChangesDisabled", new { DisplayName = display });
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex) { instance.ControlFailure = ex; }
@@ -350,7 +364,7 @@ internal sealed class VisualizationManager : IAsyncDisposable
     private async Task PollNowPlayingAsync(string display, Instance instance, CancellationToken token)
     {
         var visible = ShowsNowPlaying(display, instance);
-        if (!visible && instance.NowPlaying is null) return;
+        if (!visible && instance.NowPlaying is null && !instance.NowPlayingDirty) return;
         var now = DateTimeOffset.UtcNow;
         if (now < instance.NextTrackCheck) return;
         instance.NextTrackCheck = now.AddSeconds(2);
@@ -361,13 +375,17 @@ internal sealed class VisualizationManager : IAsyncDisposable
             {
                 using var readDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
                 readDeadline.CancelAfter(TimeSpan.FromSeconds(2));
-                track = await SpotifyApplication.ReadPlayingTrackAsync(readDeadline.Token);
+                track = await SpotifyApplication.ReadCurrentTrackAsync(readDeadline.Token);
             }
             // Playback or presentation can change while the Windows media broker is reading.
             if (!ShowsNowPlaying(display, instance)) track = null;
             token.ThrowIfCancellationRequested();
-            if (track != instance.NowPlaying)
+            if (track != instance.NowPlaying || instance.NowPlayingDirty ||
+                track is not null && now >= instance.NowPlayingRefreshAt)
             {
+                // An interrupted native request can leave an overlay on screen.
+                // Clear it on the next attempt even if no title is currently known.
+                instance.NowPlayingDirty = true;
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
                 deadline.CancelAfter(TimeSpan.FromSeconds(3));
                 // Optional lettering has its own connection. A failed text exchange must
@@ -375,18 +393,23 @@ internal sealed class VisualizationManager : IAsyncDisposable
                 using var client = await GForceControlClient.ConnectAsync(instance.Owner!.Process.Id, deadline.Token);
                 client.ConsoleMessage += message => Telemetry.Info("VisualizationNowPlayingConsoleMessage", new { DisplayName = display, Message = message });
                 await client.ClearNowPlayingAsync(deadline.Token);
+                token.ThrowIfCancellationRequested();
+                instance.NowPlaying = null;
+                instance.NowPlayingRefreshAt = default;
                 if (track is not null && ShowsNowPlaying(display, instance))
                 {
                     await client.ShowNowPlayingAsync(track, deadline.Token);
                     token.ThrowIfCancellationRequested();
-                    Telemetry.Info("VisualizationNowPlayingShown", new { DisplayName = display, track.Title, track.Artist });
-                    instance.NowPlaying = track;
+                    if (ShowsNowPlaying(display, instance))
+                    {
+                        Telemetry.Info("VisualizationNowPlayingShown", new { DisplayName = display, track.Title, track.Artist });
+                        instance.NowPlaying = track;
+                        instance.NowPlayingRefreshAt = DateTimeOffset.UtcNow.AddSeconds(GForceControlClient.NowPlayingDurationSeconds - 60);
+                    }
+                    else await client.ClearNowPlayingAsync(deadline.Token);
                 }
-                else
-                {
-                    token.ThrowIfCancellationRequested();
-                    instance.NowPlaying = null;
-                }
+                token.ThrowIfCancellationRequested();
+                instance.NowPlayingDirty = false;
             }
             instance.NowPlayingWarning = false;
         }
