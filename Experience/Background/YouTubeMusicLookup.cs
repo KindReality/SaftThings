@@ -10,6 +10,67 @@ internal sealed class YouTubeMusicLookup
 {
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(7) };
     private readonly Dictionary<string, (DateTimeOffset Expires, string? Video)> _cache = [];
+    private readonly SemaphoreSlim _karaokeGate = new(1);
+    private readonly Dictionary<string, (DateTimeOffset Expires, KaraokeSearchVideo[] Videos)> _karaokeCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> KaraokeChannels =
+        ["UCwTRjvjVge51X-ILJ4i22ew", "UCrk8mp-ugqtAbjif6JARjlw", "UCWLqO9ztz16a_Ko4YB9PnFQ"];
+    internal sealed record KaraokeSearchVideo(string Id, string Title, string Channel);
+
+    internal async Task<KaraokeSearchVideo[]> SearchKaraokeAsync(string query, CancellationToken token)
+    {
+        query = Regex.Replace(query.Trim(), @"\s+", " ");
+        if (query.Length is < 1 or > 160) throw new ArgumentException("Enter a karaoke song or artist.");
+        var key = YouTubeDataApiKey.Read() ?? throw new InvalidOperationException("YouTube karaoke search is unavailable.");
+        await _karaokeGate.WaitAsync(token);
+        try
+        {
+            if (_karaokeCache.TryGetValue(query, out var cached) && cached.Expires > DateTimeOffset.UtcNow)
+                return cached.Videos;
+            var term = Uri.EscapeDataString(query + " karaoke");
+            using var request = new HttpRequestMessage(HttpMethod.Get,
+                "https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=25" +
+                "&fields=items(id/videoId,snippet(title,channelTitle,channelId,description))&q=" + term);
+            request.Headers.Add("X-Goog-Api-Key", key);
+            using var response = await Http.SendAsync(request, token);
+            if (!response.IsSuccessStatusCode) throw new InvalidOperationException("YouTube karaoke search is temporarily unavailable.");
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
+            var matches = KaraokeMatches(json.RootElement);
+            if (_karaokeCache.Count >= 150) _karaokeCache.Clear();
+            _karaokeCache[query] = (DateTimeOffset.UtcNow.AddMinutes(30), matches);
+            return matches;
+        }
+        catch (Exception error) when (error is HttpRequestException or JsonException or KeyNotFoundException ||
+            error is OperationCanceledException && !token.IsCancellationRequested)
+        {
+            throw new InvalidOperationException("YouTube karaoke search is temporarily unavailable.");
+        }
+        finally { _karaokeGate.Release(); }
+    }
+
+    internal static KaraokeSearchVideo[] KaraokeMatches(JsonElement results)
+    {
+        var videos = new List<KaraokeSearchVideo>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in results.GetProperty("items").EnumerateArray())
+        {
+            var snippet = item.GetProperty("snippet");
+            var owner = snippet.GetProperty("channelId").GetString();
+            var title = System.Net.WebUtility.HtmlDecode(snippet.GetProperty("title").GetString() ?? "");
+            if (owner is null || !KaraokeChannels.Contains(owner) ||
+                !title.Contains("karaoke", StringComparison.OrdinalIgnoreCase)) continue;
+            var description = snippet.TryGetProperty("description", out var text) ? text.GetString() ?? "" : "";
+            if (Regex.IsMatch(title + " " + description,
+                @"\b(?:contains?|includes?|with)\b[^.!?]{0,55}\b(?:vocal guide|guide vocals?|lead vocals?)\b", RegexOptions.IgnoreCase)) continue;
+            var id = item.GetProperty("id").GetProperty("videoId").GetString();
+            if (id is null || !YouTubeVideoId(id) || !seen.Add(id)) continue;
+            var channel = System.Net.WebUtility.HtmlDecode(snippet.GetProperty("channelTitle").GetString() ?? "");
+            videos.Add(new(id, title, channel));
+            if (videos.Count == 10) break;
+        }
+        return videos.ToArray();
+    }
+
+    private static bool YouTubeVideoId(string id) => Regex.IsMatch(id, @"\A[A-Za-z0-9_-]{11}\z");
 
     internal async Task<string?> FindAsync(LiveTrack track, CancellationToken token)
     {
@@ -32,7 +93,7 @@ internal sealed class YouTubeMusicLookup
                 var title = System.Net.WebUtility.HtmlDecode(snippet.GetProperty("title").GetString() ?? "");
                 var channel = snippet.GetProperty("channelTitle").GetString() ?? "";
                 var id = result.GetProperty("id").GetProperty("videoId").GetString();
-                if (id is not null && Regex.IsMatch(id, @"\A[A-Za-z0-9_-]{11}\z") && Matches(track, title, channel))
+                if (id is not null && YouTubeVideoId(id) && Matches(track, title, channel))
                 { match = id; break; }
             }
         }

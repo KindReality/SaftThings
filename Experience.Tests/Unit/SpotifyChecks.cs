@@ -34,6 +34,17 @@ internal static class SpotifyChecks
             "Official HD music videos are eligible for watch-page playback.");
         Check(!YouTubeMusicLookup.Matches(musicVideoTrack, "White Town - Your Woman (Official Video)", "Unofficial upload"),
             "An unofficial upload is not preferred as a music visual.");
+        using (var karaoke = JsonDocument.Parse("""
+            {"items":[
+            {"id":{"videoId":"AAAAAAAAAAA"},"snippet":{"title":"Artist - Song (Karaoke)","channelTitle":"Sing King","channelId":"UCwTRjvjVge51X-ILJ4i22ew"}},
+            {"id":{"videoId":"BBBBBBBBBBB"},"snippet":{"title":"Artist - Song (Karaoke)","channelTitle":"Zoom Karaoke Official","channelId":"UCrk8mp-ugqtAbjif6JARjlw","description":"Contains a low-volume vocal guide."}},
+            {"id":{"videoId":"CCCCCCCCCCC"},"snippet":{"title":"Artist - Song (Karaoke)","channelTitle":"Sing King","channelId":"other"}}
+            ]}
+            """))
+        {
+            Check(YouTubeMusicLookup.KaraokeMatches(karaoke.RootElement).Single().Id == "AAAAAAAAAAA",
+                "Karaoke search returns approved-channel metadata and excludes results advertising a vocal guide.");
+        }
         await RecordingChecks();
         await ClientChecks();
         await MonitorChecks();

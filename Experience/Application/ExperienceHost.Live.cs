@@ -76,7 +76,14 @@ internal sealed partial class ExperienceHost
                 else
                 {
                     var spotify = LiveSpotify();
-                    if (action == "live_search") result = await spotify.SearchLiveAsync(value, offset, token);
+                    if (action == "live_search")
+                    {
+                        // The Live search bridge passes read-only catalog metadata through unchanged.
+                        const string karaoke = "karaoke:";
+                        result = value.StartsWith(karaoke, StringComparison.OrdinalIgnoreCase)
+                            ? new { tracks = Array.Empty<object>(), videos = await _liveVideos.SearchKaraokeAsync(value[karaoke.Length..], token) }
+                            : await spotify.SearchLiveAsync(value, offset, token);
+                    }
                     else if (action == "live_playlists") result = await spotify.ReadLivePlaylistsAsync(offset, token);
                     else if (action == "live_playlist_items") result = await spotify.ReadLivePlaylistItemsAsync(value, offset, token);
                     else if (action == "live_native_queue") result = await spotify.ReadLiveNativeQueueAsync(token);
