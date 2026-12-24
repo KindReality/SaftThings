@@ -54,11 +54,11 @@ internal static class SpotifyChecks
             id, name = "Your Woman", type = "track", duration_ms = 259893,
             external_ids = new { isrc = recording }, linked_from = new { id = linked }
         });
-        string Player(string id, string? recording, string? linked = null, string deviceId = "beta", string deviceType = "Computer", bool playing = true) => JsonSerializer.Serialize(new
+        string Player(string id, string? recording, string? linked = null, string deviceId = "beta", string deviceType = "Computer", bool playing = true, string deviceName = "BETA") => JsonSerializer.Serialize(new
         {
             is_playing = playing, currently_playing_type = "track", progress_ms = 17000, repeat_state = "off", shuffle_state = false,
             item = new { uri = "spotify:track:" + id, name = "Your Woman", external_ids = new { isrc = recording }, linked_from = new { id = linked } },
-            device = new { id = deviceId, name = "BETA", type = deviceType, is_active = true, is_restricted = false }
+            device = new { id = deviceId, name = deviceName, type = deviceType, is_active = true, is_restricted = false }
         });
         using var selectedJson = JsonDocument.Parse(Catalog(original, isrc));
         var selected = SpotifyPlaybackClient.ParseLiveTrack(selectedJson.RootElement)!;
@@ -91,6 +91,33 @@ internal static class SpotifyChecks
                 "user-read-playback-state user-modify-playback-state"), default);
             var handler = new Handler(); using var http = new HttpClient(handler);
             var client = new SpotifyPlaybackClient(http, store);
+            const string targets = """{"devices":[{"id":"beta","name":"BETA","type":"Computer","is_active":false,"is_restricted":false}]}""";
+            handler.Replies.Enqueue(_ => Json(targets));
+            handler.Replies.Enqueue(_ => Json(Player(actual, null, deviceId: "phone", deviceType: "Smartphone", deviceName: "Phone")));
+            handler.Replies.Enqueue(request =>
+            {
+                Check(request.Method == HttpMethod.Put && request.RequestUri!.PathAndQuery == "/v1/me/player",
+                    "Reclaim transfers playback through Connect without playing the track again.");
+                using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+                Check(body.RootElement.GetProperty("device_ids")[0].GetString() == "beta" &&
+                      !body.RootElement.TryGetProperty("play", out _), "Transfer preserves playback state and selects BETA.");
+                return new(HttpStatusCode.NoContent);
+            });
+            Check(await client.RestoreLiveDestinationAsync(selected, actual, null, "BETA", default) == "beta",
+                "A confirmed Live recording can be reclaimed from the phone.");
+            handler.Replies.Enqueue(_ => Json(targets));
+            handler.Replies.Enqueue(_ => Json(Player(unrelated, null, deviceId: "phone", deviceType: "Smartphone", deviceName: "Phone")));
+            Check(await client.RestoreLiveDestinationAsync(selected, actual, null, "BETA", default) is null && handler.Replies.Count == 0,
+                "An unrelated recording is not transferred.");
+            handler.Replies.Enqueue(_ => Json(targets));
+            handler.Replies.Enqueue(_ => Json(Player(unrelated, null, deviceId: "phone", deviceType: "Smartphone", deviceName: "Phone")));
+            handler.Replies.Enqueue(_ => new(HttpStatusCode.NoContent));
+            Check(await client.RestoreLiveDestinationAsync(selected, actual, unrelated, "BETA", default) == "beta",
+                "A just-transitioned, committed next recording can be transferred.");
+            handler.Replies.Enqueue(_ => Json(targets));
+            handler.Replies.Enqueue(_ => Json(Player(actual, null)));
+            Check(await client.RestoreLiveDestinationAsync(selected, actual, null, "BETA", default) == "beta" && handler.Replies.Count == 0,
+                "An already restored destination requires no additional transfer.");
             handler.Replies.Enqueue(request =>
             {
                 Check(request.Method == HttpMethod.Get && request.RequestUri!.PathAndQuery == "/v1/me/player/queue",

@@ -109,6 +109,34 @@ internal sealed partial class SpotifyPlaybackClient
         return await ReadLiveNativeQueueAsync(token);
     }
 
+    internal async Task<string?> RestoreLiveDestinationAsync(LiveTrack current, string confirmedTrackId, string? nextTrackId,
+        string host, CancellationToken token)
+    {
+        var controls = await ControlsAsync(null, token);
+        var player = controls.Playback;
+        var actualTrackId = SpotifyPlayback.TrackId(player.ItemId);
+        var matchesNext = nextTrackId is not null && actualTrackId is not null && player.Type is null or "track" &&
+            (actualTrackId == nextTrackId || player.LinkedFromId == nextTrackId);
+        if (!player.DeviceActive || player.DeviceRestricted || player.DeviceId is null ||
+            (!current.Matches(player, confirmedTrackId) && !matchesNext))
+            return null;
+
+        var targets = controls.Destinations.Where(device => device.Id is not null && !device.Restricted &&
+            string.Equals(device.Name, host, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(device.Type, "Computer", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (targets.Length != 1) return null;
+        var targetId = targets[0].Id!;
+        if (player.DeviceId == targetId) return targetId;
+        if (!controls.CanTransfer) return null;
+
+        var session = await ConnectedAsync(token);
+        // Spotify preserves the current recording, progress, and play/pause state when play is omitted.
+        using var response = await SendSpotifyAsync(session, HttpMethod.Put, "/me/player",
+            JsonSerializer.Serialize(new { device_ids = new[] { targetId } }), token);
+        RequireSuccess(response);
+        return targetId;
+    }
+
     internal async Task AdvanceLiveNextAsync(LiveTrack next, string host, CancellationToken token,
         LiveTrack? current = null, string? confirmedTrackId = null)
     {

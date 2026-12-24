@@ -326,13 +326,15 @@ internal sealed partial class ExperienceHost
         }
     }
 
-    private async Task ReassertLiveSpotifyAsync(string itemId, SpotifyPlaybackClient spotify, CancellationToken token)
+    private async Task ReassertLiveSpotifyAsync(string value, SpotifyPlaybackClient spotify, CancellationToken token)
     {
-        if (_liveItemId != itemId || _liveTrack is not { } track || _liveProvider != "spotify")
+        var parts = value.Split(':', 2);
+        if (_liveItemId != parts[0] || _liveTrack is not { } track || _liveProvider != "spotify")
             throw new InvalidOperationException("Live request has changed.");
-        await ReadLiveSpotifyStateAsync(spotify, token);
-        // This legacy recovery entry point is observation-only. A transfer or
-        // transient missing device cannot justify issuing another play command.
+        if (_livePhase != "moved" || _liveConfirmedTrackId is not { } confirmedTrackId) return;
+        var nextTrackId = parts.Length == 2 ? parts[1] : null;
+        if (await spotify.RestoreLiveDestinationAsync(track, confirmedTrackId, nextTrackId, LivePlaybackHost, token) is { } destinationId)
+            _liveDeviceId = destinationId;
     }
 
     private async Task<object> ReadLiveSpotifyStateAsync(SpotifyPlaybackClient spotify, CancellationToken token)
@@ -361,6 +363,12 @@ internal sealed partial class ExperienceHost
             if (correctDevice && correctTrack && (playback!.Playing || _liveConfirmedTrackId is not null || playback.PositionSeconds > 1))
             {
                 ObserveLivePlayback(track, playback!);
+            }
+            else if (_liveConfirmedTrackId is not null && !correctDevice &&
+                     playback?.DeviceActive == true && playback.DeviceId is not null)
+            {
+                _livePhase = "moved";
+                _liveMissingSince = null;
             }
             else if (_liveConfirmedTrackId is null && _liveDeviceId is null)
             {
