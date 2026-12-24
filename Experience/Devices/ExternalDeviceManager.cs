@@ -13,7 +13,7 @@ internal sealed record ExternalDeviceResult(BroadcastEnvelope Request, string Pe
         commandRequestId = Request.RequestId,
         routes = (State as MatrixState)?.Routes.Select((input, i) => new { output = i + 1, input }).ToArray(),
         outputsEnabled = (State as MatrixState)?.OutputsEnabled,
-        receiver = State is DenonState receiver ? new { power = receiver.Power, volumeDb = receiver.VolumeDb, muted = receiver.Muted } : null,
+        receiver = State is DenonState receiver ? new { power = receiver.Power, volumeDb = receiver.VolumeDb, muted = receiver.Muted, soundMode = receiver.SoundMode } : null,
         stateVerified = Outcome == "Completed", reason = Reason
     };
     internal byte[] CreateEvent(BroadcastOptions options) => BroadcastEnvelope.Create(options, "event", "*", Details(),

@@ -46,7 +46,7 @@ public sealed record ExternalDeviceCapability
 }
 
 internal sealed record MatrixRoute(int Output, int Input);
-internal sealed record ExternalDeviceCommand(string Peripheral, string Command, MatrixRoute[] Routes, decimal? VolumeDb = null)
+internal sealed record ExternalDeviceCommand(string Peripheral, string Command, MatrixRoute[] Routes, decimal? VolumeDb = null, decimal? StereoThresholdDb = null)
 {
     internal static bool IsDevice(JsonElement body) => body.ValueKind == JsonValueKind.Object &&
         Text(body, "experience")?.Equals("device", StringComparison.OrdinalIgnoreCase) == true;
@@ -72,13 +72,23 @@ internal sealed record ExternalDeviceCommand(string Peripheral, string Command, 
                 throw new ArgumentException("External device commands use peripheral and routes, not media targets or playback options.");
         var node = Field(body, "routes");
         var volume = Field(body, "volumeDb");
+        var stereoThreshold = Field(body, "stereoThresholdDb");
+        var hasStereoThreshold = stereoThreshold.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined);
+        if (hasStereoThreshold && action != "volume_set")
+            throw new ArgumentException("Only receiver volume_set accepts stereoThresholdDb.");
         if (action != "route")
         {
             if (node.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)) throw new ArgumentException("This command does not accept routes.");
             if (action == "volume_set")
             {
-                if (volume.ValueKind != JsonValueKind.Number || !volume.TryGetDecimal(out var db) || db is < -80 or > 18 || db * 2 != decimal.Truncate(db * 2))
+                if (!TryReceiverDb(volume, out var db))
                     throw new ArgumentException("Receiver volume must be from -80 to +18 dB in half-dB increments.");
+                if (hasStereoThreshold)
+                {
+                    if (!TryReceiverDb(stereoThreshold, out var threshold))
+                        throw new ArgumentException("Receiver stereo threshold must be from -80 to +18 dB in half-dB increments.");
+                    return new(name, action, [], db, threshold);
+                }
                 return new(name, action, [], db);
             }
             if (volume.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)) throw new ArgumentException("This command does not accept volumeDb.");
@@ -100,6 +110,12 @@ internal sealed record ExternalDeviceCommand(string Peripheral, string Command, 
 
     private static JsonElement Field(JsonElement body, string name) => body.EnumerateObject().FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).Value;
     private static string? Text(JsonElement body, string name) => Field(body, name) is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
+    private static bool TryReceiverDb(JsonElement value, out decimal db)
+    {
+        db = 0;
+        return value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out db) &&
+            db is >= -80 and <= 18 && db * 2 == decimal.Truncate(db * 2);
+    }
     private static bool Integer(JsonElement value, out int number)
     {
         number = 0;

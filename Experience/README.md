@@ -529,6 +529,8 @@ One background worker owns each connection; serial communication never runs on r
 
 Focused checks: `Experience.Tests --matrix`; `--matrix-live` identifies COM20, reads its state, and exercises a no-op route without changing the hardware mapping. No EDID, HDCP, output-enable writes, reset, or presets are implemented.
 
+An AVR-3805 `volume_set` command can include `stereoThresholdDb` along with `volumeDb`. Once the receiver confirms the master level, Experience selects Stereo at or below the threshold and sends the Denon 5-channel Stereo command above it. The verified reply includes `receiver.soundMode`. Both dB fields use half-dB steps from −80 to +18.
+
 
 ### HDMI capture background
 The Nexus Antenna source selects ALPHA's Center display using the existing `streaming.requested` event with `action:select` and `providerId:antenna`. It opens full-display capture with audio enabled at the configured capture volume. The correlated `antenna_volume_down`, `antenna_volume_up` and `antenna_mute` actions adjust live capture audio; `antenna_stop` releases only antenna playback. The other provider selections continue to use the shared streaming lifecycle. Tuner navigation awaits IR control.

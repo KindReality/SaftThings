@@ -8,10 +8,12 @@ using PhotoBooth.Networking;
 namespace Experience;
 
 // AVR-3805 protocol v4: CR-terminated ASCII, 9600 baud, 8N1.
-internal sealed record DenonState(bool Power, decimal? VolumeDb, bool? Muted) : ExternalDeviceState;
+internal sealed record DenonState(bool Power, decimal? VolumeDb, bool? Muted, string? SoundMode = null) : ExternalDeviceState;
 
 internal sealed class DenonReceiver(string port, Func<string, CancellationToken, string>? exchange = null) : IExternalDeviceDriver
 {
+    private const string Stereo = "MSSTEREO";
+    private const string FiveChannelStereo = "MS5CH STEREO";
     private SerialPort? _serial;
 
     public ExternalDeviceState Start(CancellationToken token)
@@ -64,12 +66,14 @@ internal sealed class DenonReceiver(string port, Func<string, CancellationToken,
             "volume_down" => state.VolumeDb > -80 ? state.VolumeDb - .5m : null,
             _ => throw new ArgumentException("Unsupported Denon command.")
         };
-        if (desired == state.VolumeDb) return state;
-        Send(VolumeCommand(desired), token);
-        Pause(token, 100);
-        state = Read(token);
-        if (desired != state.VolumeDb) throw new IOException("Denon volume readback did not match the request.");
-        return state;
+        if (desired != state.VolumeDb)
+        {
+            Send(VolumeCommand(desired), token);
+            Pause(token, 100);
+            state = Read(token);
+            if (desired != state.VolumeDb) throw new IOException("Denon volume readback did not match the request.");
+        }
+        return command.StereoThresholdDb is decimal threshold ? ConfirmStereoMode(state, threshold, token) : state;
     }
 
     private DenonState Read(CancellationToken token)
@@ -81,6 +85,24 @@ internal sealed class DenonReceiver(string port, Func<string, CancellationToken,
         _ = TryParseVolume(volume, out var db);
         var mute = Query("MU?", reply => reply is "MUON" or "MUOFF", token) == "MUON";
         return new(true, db, mute);
+    }
+
+    private DenonState ConfirmStereoMode(DenonState state, decimal thresholdDb, CancellationToken token)
+    {
+        var desired = state.VolumeDb > thresholdDb ? FiveChannelStereo : Stereo;
+        bool Matches(string reply) => reply == desired ||
+            (desired == FiveChannelStereo && reply == "MS5CH/7CH STEREO");
+
+        var observed = Query("MS?", reply => reply.StartsWith("MS", StringComparison.Ordinal) &&
+            reply.Length is > 2 and <= 27 && reply[2] != '?', token);
+        if (!Matches(observed))
+        {
+            Send(desired, token);
+            // The receiver can announce its old mode while switching.
+            Pause(token, 200);
+            observed = Query("MS?", Matches, token);
+        }
+        return state with { SoundMode = observed[2..] };
     }
 
     internal static bool TryParseVolume(string reply, out decimal? db)

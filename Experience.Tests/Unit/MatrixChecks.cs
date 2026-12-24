@@ -64,24 +64,87 @@ internal static class MatrixChecks
         var power = true;
         var muted = false;
         var volume = "MV795";
+        var mode = "MS5CH/7CH STEREO";
+        var acceptVolume = true;
+        var acceptMode = true;
         string Exchange(string command, CancellationToken token)
         {
+            token.ThrowIfCancellationRequested();
             writes.Add(command);
             if (command is "PWON" or "PWSTANDBY") power = command == "PWON";
             else if (command is "MUON" or "MUOFF") muted = command == "MUON";
-            else if (command.StartsWith("MV") && command != "MV?") volume = command;
-            return command switch { "PW?" => power ? "PWON" : "PWSTANDBY", "MV?" => volume, "MU?" => muted ? "MUON" : "MUOFF", _ => command };
+            else if (acceptVolume && command.StartsWith("MV") && command != "MV?") volume = command;
+            else if (acceptMode && (command is "MSSTEREO" or "MS5CH STEREO"))
+                mode = command == "MS5CH STEREO" ? "MS5CH/7CH STEREO" : command;
+            return command switch
+            {
+                "PW?" => power ? "PWON" : "PWSTANDBY",
+                "MV?" => volume,
+                "MU?" => muted ? "MUON" : "MUOFF",
+                "MS?" => mode,
+                _ => command
+            };
         }
         using var denon = new DenonReceiver("COM5", Exchange);
         var initial = (DenonState)denon.Start(CancellationToken.None);
         Check(initial == new DenonState(true, -.5m, false) && writes.SequenceEqual(["PW?", "MV?", "MU?"]), "AVR-3805 starts with read-only queries and parses the confirmed half-dB volume.");
-        DenonState Execute(string action, decimal? db = null) => (DenonState)denon.Execute(new("denon", action, [], db), _ => true, CancellationToken.None);
+        DenonState Execute(string action, decimal? db = null, decimal? threshold = null) =>
+            (DenonState)denon.Execute(new("denon", action, [], db, StereoThresholdDb: threshold), _ => true, CancellationToken.None);
         Check(Execute("volume_down").VolumeDb == -1 && volume == "MV79" && Execute("volume_up").VolumeDb == -.5m, "Receiver volume steps use verified half-dB readback.");
         Check(Execute("volume_set", -20.5m).VolumeDb == -20.5m && volume == "MV595", "Receiver absolute volume uses the model's correct serial encoding.");
         Check(Execute("mute_toggle").Muted == true && Execute("mute_off").Muted == false, "Receiver mute responds to state-based commands.");
         Check(!Execute("power_off").Power && Execute("power_on").Power, "Receiver standby and power on use explicit commands with readback.");
+        Check(writes.All(command => !command.StartsWith("MS")), "Legacy volume, mute, and power never write or query listening mode.");
+        writes.Clear();
+        Check(Execute("status").SoundMode is null && writes.SequenceEqual(["PW?", "MV?", "MU?"]), "Explicit receiver status remains read-only with its legacy queries.");
         Check(DenonReceiver.TryParseVolume("MV99", out var minimum) && minimum is null && DenonReceiver.VolumeCommand(null) == "MV99", "Receiver minimum volume is distinct from +19 dB.");
         Reject(() => ExternalDeviceCommand.Parse(JsonSerializer.SerializeToElement(new { experience = "device", peripheral = "denon", command = "volume_set", volumeDb = 30 })));
+
+        var scoped = ExternalDeviceCommand.Parse(JsonSerializer.SerializeToElement(new
+            { experience = "device", peripheral = "denon", command = "volume_set", volumeDb = -9.5m, stereoThresholdDb = -10m }));
+        var legacy = ExternalDeviceCommand.Parse(JsonSerializer.SerializeToElement(new
+            { experience = "device", peripheral = "denon", command = "volume_set", volumeDb = -9.5m }));
+        Check(scoped.VolumeDb == -9.5m && scoped.StereoThresholdDb == -10m && legacy.StereoThresholdDb is null,
+            "The volume command carries a stereo threshold only when explicitly supplied.");
+        foreach (var invalid in new object[] { -80.5m, 18.5m, -10.25m, "-10", true })
+            Reject(() => ExternalDeviceCommand.Parse(JsonSerializer.SerializeToElement(new
+                { experience = "device", peripheral = "denon", command = "volume_set", volumeDb = -10m, stereoThresholdDb = invalid })));
+        Reject(() => ExternalDeviceCommand.Parse(JsonSerializer.SerializeToElement(new
+            { experience = "device", peripheral = "denon", command = "mute_toggle", stereoThresholdDb = -10m })));
+
+        writes.Clear();
+        var atThreshold = Execute("volume_set", -10m, -10m);
+        Check(atThreshold.VolumeDb == -10m && atThreshold.SoundMode == "STEREO" &&
+            writes.SequenceEqual(["PW?", "MV?", "MU?", "MV70", "PW?", "MV?", "MU?", "MS?", "MSSTEREO", "MS?"]),
+            "Exactly −10 dB uses stereo, with verified volume before the mode write and verified mode after it.");
+        writes.Clear();
+        var aboveThreshold = Execute("volume_set", -9.5m, -10m);
+        Check(aboveThreshold.VolumeDb == -9.5m && aboveThreshold.SoundMode == "5CH/7CH STEREO" &&
+            writes.SequenceEqual(["PW?", "MV?", "MU?", "MV705", "PW?", "MV?", "MU?", "MS?", "MS5CH STEREO", "MS?"]),
+            "The first half-dB above −10 uses five-channel stereo and accepts the AVR-3805 mode alias.");
+        writes.Clear();
+        Check(Execute("volume_set", -9.5m, -10m) == aboveThreshold && writes.SequenceEqual(["PW?", "MV?", "MU?", "MS?"]),
+            "Repeating an already verified volume and mode does not write either one again.");
+        writes.Clear();
+        var belowThreshold = Execute("volume_set", -10.5m, -10m);
+        Check(belowThreshold.VolumeDb == -10.5m && belowThreshold.SoundMode == "STEREO" &&
+            writes.SequenceEqual(["PW?", "MV?", "MU?", "MV695", "PW?", "MV?", "MU?", "MS?", "MSSTEREO", "MS?"]),
+            "Lowering the verified volume across the threshold returns to stereo.");
+
+        writes.Clear();
+        acceptVolume = false;
+        try { Execute("volume_set", -9.5m, -10m); throw new Exception("An unconfirmed volume was accepted."); }
+        catch (IOException)
+        { Check(writes.Contains("MV705") && writes.All(command => !command.StartsWith("MS")), "An unconfirmed volume cannot change listening mode."); }
+        acceptVolume = true;
+        acceptMode = false;
+        writes.Clear();
+        try { Execute("volume_set", -9.5m, -10m); throw new Exception("An unconfirmed listening mode was accepted."); }
+        catch (IOException)
+        {
+            Check(volume == "MV705" && mode == "MSSTEREO" && writes.TakeLast(3).SequenceEqual(["MS?", "MS5CH STEREO", "MS?"]),
+                "A mode write rejected by the receiver is detected on readback and cannot report success.");
+        }
     }
 
     private static async Task NetworkChecks(ExternalDeviceOptions options)
