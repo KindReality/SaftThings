@@ -18,7 +18,7 @@ internal static class GForceControlChecks
             {
                 using var peer = await listener.AcceptTcpClientAsync(token);
                 var stream = peer.GetStream();
-                for (int i = 0; i < 6; i++)
+                for (int i = 0; i < 8; i++)
                 {
                     var header = new byte[76]; await stream.ReadExactlyAsync(header, token);
                     Check(header[0] == 2 && header[1] == 1 && header[8] == 1, "Invalid command header");
@@ -47,10 +47,14 @@ internal static class GForceControlChecks
             Check(parallel[0] == "reply-2" && parallel[1] == "reply-3", "Concurrent replies crossed requests");
             await client.SetColorMapAsync("Blue\"; test\\palette", .5, token);
             await client.SetAudioSensitivityAsync(.75, token);
+            await client.ClearNowPlayingAsync(token);
+            await client.ShowNowPlayingAsync(new("Beyoncé \"Song\"\\;", "Niño\0 Test", "Album"), token);
             await server;
             Check(commands[0] == "SetClientDesc( \"Experience\", 530 );", "Wrong client identification");
             Check(commands[4] == "StartConfig( \"ColorMap\", \"Blue\\\"; test\\\\palette\", 0.5 );", "Palette name was not safely quoted");
             Check(commands[5].Contains("0.75"), "Numeric commands must use invariant culture");
+            Check(commands[6] == "KillOverlay( 1396786772 );", "Track changes clear only the reserved overlay");
+            Check(commands[7] == "StartTextOverlay( \"Beyoncé \\\"Song\\\"\\\\;\\rNiño Test\", \"\", 24, 0.7, 8, 1.3, 0.5, 0.85, -1.5, 1396786772 );", "Song metadata must be Unicode-safe, quoted, sanitized and separated by an intentional line break");
         }
         finally { listener.Stop(); }
         foreach (var fault in new[] { "id", "version", "length", "truncated", "timeout", "cancel" }) await Fault(fault);

@@ -13,6 +13,8 @@ internal interface ISpotifyApplication
     void StartMinimized(SpotifyOptions options);
 }
 
+internal sealed record SpotifyLocalTrack(string Title, string Artist, string Album);
+
 internal sealed class SpotifyApplication : ISpotifyApplication
 {
     public int[] ProcessIds()
@@ -43,10 +45,7 @@ internal sealed class SpotifyApplication : ISpotifyApplication
     internal static async Task SendTransportAsync(string action, CancellationToken token)
     {
         var manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask(token);
-        var session = manager.GetSessions().FirstOrDefault(item =>
-            item.SourceAppUserModelId.StartsWith("SpotifyAB.SpotifyMusic_", StringComparison.OrdinalIgnoreCase) ||
-            item.SourceAppUserModelId.Equals("Spotify.exe", StringComparison.OrdinalIgnoreCase) ||
-            item.SourceAppUserModelId.Equals("Spotify", StringComparison.OrdinalIgnoreCase));
+        var session = manager.GetSessions().FirstOrDefault(IsSpotifySession);
         if (session is null) throw new InvalidOperationException("Windows has no active Spotify playback session. Open Spotify and start a track first.");
         var applied = action switch
         {
@@ -58,6 +57,35 @@ internal sealed class SpotifyApplication : ISpotifyApplication
         };
         if (!applied) throw new InvalidOperationException("Spotify did not accept that playback command.");
     }
+
+    // Reads the Windows session's actual playing media. Null means no playing
+    // Spotify session with a usable title; broker failures propagate to the caller.
+    internal static async Task<SpotifyLocalTrack?> ReadPlayingTrackAsync(CancellationToken token)
+    {
+        var manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask(token).ConfigureAwait(false);
+        foreach (var session in manager.GetSessions().Where(IsSpotifySession))
+        {
+            token.ThrowIfCancellationRequested();
+            if (session.GetPlaybackInfo().PlaybackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
+                continue;
+
+            var media = await session.TryGetMediaPropertiesAsync().AsTask(token).ConfigureAwait(false);
+            var title = NormalizeMediaLabel(media?.Title);
+            if (title.Length == 0 || session.GetPlaybackInfo().PlaybackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
+                continue;
+
+            return new(title, NormalizeMediaLabel(media?.Artist), NormalizeMediaLabel(media?.AlbumTitle));
+        }
+        return null;
+    }
+
+    private static bool IsSpotifySession(GlobalSystemMediaTransportControlsSession session) =>
+        session.SourceAppUserModelId.StartsWith("SpotifyAB.SpotifyMusic_", StringComparison.OrdinalIgnoreCase) ||
+        session.SourceAppUserModelId.Equals("Spotify.exe", StringComparison.OrdinalIgnoreCase) ||
+        session.SourceAppUserModelId.Equals("Spotify", StringComparison.OrdinalIgnoreCase);
+
+    private static string NormalizeMediaLabel(string? label) =>
+        string.Join(' ', (label ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     internal async Task<nint> OpenWindowAsync(SpotifyOptions options, Rectangle bounds, CancellationToken token, bool show = true)
     {

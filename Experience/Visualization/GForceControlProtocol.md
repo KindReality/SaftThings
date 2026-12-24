@@ -21,6 +21,21 @@ that the caller owns. The port is not assumed constant and Bonjour is not needed
 local connection. Only loopback endpoints are accepted. The caller remains responsible
 for process ownership and startup retries if the listener is not yet ready.
 
+## Now playing
+
+When Experience displays Spotify's G-Force visualization, it reads the active local
+Windows Spotify media session every two seconds. A changed song displays its title and
+artist near the bottom center with a short fade in, eight seconds of visibility and a
+fade out. Pausing, stopping or switching away clears the reserved text overlay. The
+music, visualization effects and other overlays continue independently.
+
+The installed `Scripts/Script Command Reference.py` documents `StartTextOverlay`
+and `KillOverlay`. Native text and Unicode were verified in G-Force 5.8.3. Song labels
+are treated as text and escaped before invoking the native interpreter. Metadata
+lookup and text updates are bounded and use their own loopback connection, so a
+failure cannot invalidate the primary visualization connection. Reading the local
+Windows media session requires no additional Spotify authorization or network requests.
+
 Example for an already launched, owned Standalone:
 
 ```csharp

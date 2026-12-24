@@ -12,6 +12,7 @@ namespace Experience;
 internal sealed class GForceControlClient : IDisposable
 {
     private const int HeaderLength = 76, MaximumPayload = 1024 * 1024;
+    private const int NowPlayingOverlayId = 1396786772; // Reserved for Experience's song information.
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private readonly TcpClient _socket;
     private readonly NetworkStream _stream;
@@ -92,6 +93,23 @@ internal sealed class GForceControlClient : IDisposable
         throw new ArgumentException("Only particles and sprites can be stopped.", nameof(family));
     }
     internal Task<string> DisableAutomaticChangesAsync(CancellationToken token) => ExecuteAsync("SetSlideshowEnabled( \"*\", 0 );", token);
+
+    internal Task<string> ClearNowPlayingAsync(CancellationToken token) =>
+        ExecuteAsync($"KillOverlay( {NowPlayingOverlayId} );", token);
+
+    internal Task<string> ShowNowPlayingAsync(SpotifyLocalTrack track, CancellationToken token)
+    {
+        static string Line(string value) => string.Concat(value.EnumerateRunes()
+            .Where(rune => !Rune.IsControl(rune)).Take(160).Select(rune => rune.ToString())).Trim();
+
+        var title = Line(track.Title);
+        var artist = Line(track.Artist);
+        if (title.Length == 0) return Task.FromResult("");
+        // Each line is independently quoted. The only escaped line break is ours.
+        var literal = Quote(title);
+        if (artist.Length != 0) literal = literal[..^1] + "\\r" + Quote(artist)[1..];
+        return ExecuteAsync($"StartTextOverlay( {literal}, \"\", 24, 0.7, 8, 1.3, 0.5, 0.85, -1.5, {NowPlayingOverlayId} );", token);
+    }
     internal async Task<bool> EnterFullscreenAsync(CancellationToken token)
     {
         await ExecuteAsync("SetFullscreen( 1 );", token);
