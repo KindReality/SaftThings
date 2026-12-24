@@ -122,7 +122,12 @@ internal sealed partial class ExperienceHost
     {
         var parts = value.Split(':', 2);
         if (parts.Length != 2 || !Guid.TryParseExact(parts[0], "N", out _)) throw new ArgumentException("Invalid Live request.");
-        if (_liveItemId == parts[0] && _livePhase != "waiting") return;
+        if (_liveItemId == parts[0])
+        {
+            if (_livePhase != "waiting") return;
+            await ReadLiveSpotifyStateAsync(spotify, token);
+            if (_livePhase != "waiting") return;
+        }
         if (_liveItemId != null && _liveItemId != parts[0] && _livePhase != "ended")
         {
             await ReadLiveSpotifyStateAsync(spotify, token);
@@ -145,7 +150,7 @@ internal sealed partial class ExperienceHost
         _liveExpectedEnd = _liveMissingSince = null;
         if (playback.Playing)
         {
-            _livePhase = "waiting";
+            _livePhase = "unconfirmed";
             return;
         }
         _livePhase = "starting";
@@ -295,9 +300,31 @@ internal sealed partial class ExperienceHost
             }
             if (correctDevice && correctTrack)
             {
-                if (_livePhase != "waiting" || playback!.Playing) ObserveLivePlayback(track, playback!);
+                ObserveLivePlayback(track, playback!);
             }
-            else if (_livePhase != "waiting")
+            else if (_liveConfirmedTrackId is null && _liveDeviceId is null)
+            {
+                // A submission may never have reached Spotify (for example, Beta was offline).
+                // Require sustained, authoritative idle observations and exactly one available
+                // Beta destination before permitting a retry of an unconfirmed start.
+                _livePhase = "unconfirmed";
+                if (playback is not null && !playback.Playing)
+                {
+                    var controls = await spotify.ControlsAsync(null, token);
+                    var betaAvailable = controls.Destinations.Count(device => device.Id is not null && !device.Restricted &&
+                        string.Equals(device.Name, LivePlaybackHost, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(device.Type, "Computer", StringComparison.OrdinalIgnoreCase)) == 1;
+                    if (betaAvailable && !controls.Playback.Playing && controls.Playback.SameSelection(playback))
+                    {
+                        var now = DateTimeOffset.UtcNow;
+                        _liveMissingSince ??= now;
+                        if (now - _liveMissingSince >= TimeSpan.FromSeconds(5)) _livePhase = "waiting";
+                    }
+                    else _liveMissingSince = null;
+                }
+                else _liveMissingSince = null;
+            }
+            else
             {
                 var now = DateTimeOffset.UtcNow;
                 // A missing/changed provider observation must never send another
