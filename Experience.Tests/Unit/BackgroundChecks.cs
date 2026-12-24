@@ -138,6 +138,17 @@ internal static class BackgroundChecks
         players[7].Playing.TrySetException(new YouTubeEmbedException(100));
         await Until(() => reports.Contains(("missing", "youtube.failed")));
         Check(players.Count == 8 && players[7].Disposed, "Other YouTube errors do not retry on a watch page.");
+
+        var audio = Play("FFFFFFFFFFF", "audio", "NexusLiveAudio") with { Loop = false, Mute = false, Volume = 5 };
+        manager.Handle(surface, audio);
+        await Until(() => players.Count == 9);
+        Check(players[8].Request.Mute && players[8].Places == 0, "Live YouTube audio stays muted during staging.");
+        players[8].Playing.TrySetResult();
+        await Until(() => reports.Contains(("audio", "youtube.playing")));
+        Check(!players[8].Muted && players[8].Volume == 5, "A confirmed Live YouTube song uses its own audio.");
+        manager.Handle(surface, Control("pause", "audio"));
+        manager.Handle(surface, Control("resume", "audio"));
+        Check(!players[8].Paused && !players[8].Muted, "Pause and resume preserve the YouTube audio setting.");
     }
     private sealed class Surface : IBackgroundSurface
     {

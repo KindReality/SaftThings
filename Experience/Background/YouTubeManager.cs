@@ -51,11 +51,11 @@ internal sealed class YouTubeManager(
     private bool _stopping, _standby;
     private static bool IsLive(ExperienceRequest request) => request.Source is "NexusLive" or "NexusLiveAudio";
     private static void ApplyPlayerSettings(Slot slot, ExperienceRequest request) =>
-        slot.Player?.Update(request.Loop, request.Mute || IsLive(request), request.VolumePercent);
+        slot.Player?.Update(request.Loop, request.Mute || request.Source == "NexusLive", request.VolumePercent);
     internal void Handle(IBackgroundSurface surface, ExperienceRequest request)
     {
         if (_stopping) return;
-        if (IsLive(request)) request = request with { Mute = true };
+        if (request.Source == "NexusLive") request = request with { Mute = true };
         if (!_slots.TryGetValue(surface.DisplayName, out var slot)) _slots.Add(surface.DisplayName, slot = new(surface));
         if (slot.Request is not null && slot.Priority > request.EffectivePriority)
         {

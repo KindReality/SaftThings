@@ -64,6 +64,13 @@ internal sealed class SpotifyApplication : ISpotifyApplication
 
     internal static Task<SpotifyLocalTrack?> ReadPlayingTrackAsync(CancellationToken token) => ReadTrackAsync(false, token);
 
+    internal static async Task<bool> IsPlayingAsync(CancellationToken token)
+    {
+        var manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask(token);
+        return manager.GetSessions().Any(session => IsSpotifySession(session) &&
+            session.GetPlaybackInfo().PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing);
+    }
+
     private static async Task<SpotifyLocalTrack?> ReadTrackAsync(bool includePaused, CancellationToken token)
     {
         var manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask(token).ConfigureAwait(false);

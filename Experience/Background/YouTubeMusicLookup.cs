@@ -20,6 +20,8 @@ internal sealed class YouTubeMusicLookup
     private const string LeadVocal = @"(?:vocal\s+guide|(?:guide(?:\s+or\s+lead)?|lead(?:\s+or\s+guide)?)\s+vocals?)";
     internal sealed record KaraokeSearchVideo(string Id, string Title, string Channel, string ChannelId,
         int? DurationSeconds, long? ViewCount, long? LikeCount, bool HasKaraokeLyricsEvidence);
+    internal sealed record LiveVideoDetails(string Id, string Title, string Artist, string? Artwork = null,
+        int? DurationSeconds = null);
     private sealed record KaraokeCandidate(string Id, string Title, string Channel, string ChannelId, bool HasLyricsEvidence);
     private readonly record struct KaraokeDetails(int? DurationSeconds, long? ViewCount, long? LikeCount);
 
@@ -182,6 +184,43 @@ internal sealed class YouTubeMusicLookup
     }
 
     private static bool YouTubeVideoId(string id) => Regex.IsMatch(id, @"\A[A-Za-z0-9_-]{11}\z");
+
+    internal async Task<LiveVideoDetails> ReadVideoAsync(string id, CancellationToken token)
+    {
+        if (!YouTubeVideoId(id)) throw new ArgumentException("Invalid YouTube video ID.");
+        var key = YouTubeDataApiKey.Read();
+        if (key is not null)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get,
+                "https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails&id=" + id +
+                "&fields=items(snippet(title,channelTitle,thumbnails(default/url),liveBroadcastContent),contentDetails(duration))");
+            request.Headers.Add("X-Goog-Api-Key", key);
+            using var response = await Http.SendAsync(request, token);
+            if (response.IsSuccessStatusCode)
+            {
+                using var document = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(token));
+                var item = document.RootElement.GetProperty("items").EnumerateArray().FirstOrDefault();
+                if (item.ValueKind != JsonValueKind.Object) throw new InvalidOperationException("That YouTube video is unavailable.");
+                var snippet = item.GetProperty("snippet");
+                if (snippet.GetProperty("liveBroadcastContent").GetString() is "live" or "upcoming")
+                    throw new InvalidOperationException("Choose a YouTube video with an end time.");
+                var seconds = XmlConvert.ToTimeSpan(item.GetProperty("contentDetails").GetProperty("duration").GetString()!).TotalSeconds;
+                var artwork = snippet.TryGetProperty("thumbnails", out var images) && images.TryGetProperty("default", out var image)
+                    ? image.GetProperty("url").GetString() : null;
+                return new(id, snippet.GetProperty("title").GetString() ?? "YouTube video",
+                    snippet.GetProperty("channelTitle").GetString() ?? "YouTube", artwork, (int)Math.Min(int.MaxValue, seconds));
+            }
+        }
+        // oEmbed returns public video metadata without loading any media.
+        using var fallback = await Http.GetAsync("https://www.youtube.com/oembed?format=json&url=" +
+            Uri.EscapeDataString("https://www.youtube.com/watch?v=" + id), token);
+        if (!fallback.IsSuccessStatusCode) throw new InvalidOperationException("That YouTube video is unavailable.");
+        using var metadata = JsonDocument.Parse(await fallback.Content.ReadAsStreamAsync(token));
+        var root = metadata.RootElement;
+        return new(id, root.GetProperty("title").GetString() ?? "YouTube video",
+            root.GetProperty("author_name").GetString() ?? "YouTube",
+            root.TryGetProperty("thumbnail_url", out var thumbnail) ? thumbnail.GetString() : null);
+    }
 
     internal async Task<string?> FindAsync(LiveTrack track, CancellationToken token)
     {
