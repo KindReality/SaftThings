@@ -34,17 +34,7 @@ internal static class SpotifyChecks
             "Official HD music videos are eligible for watch-page playback.");
         Check(!YouTubeMusicLookup.Matches(musicVideoTrack, "White Town - Your Woman (Official Video)", "Unofficial upload"),
             "An unofficial upload is not preferred as a music visual.");
-        using (var karaoke = JsonDocument.Parse("""
-            {"items":[
-            {"id":{"videoId":"AAAAAAAAAAA"},"snippet":{"title":"Artist - Song (Karaoke)","channelTitle":"Sing King","channelId":"UCwTRjvjVge51X-ILJ4i22ew"}},
-            {"id":{"videoId":"BBBBBBBBBBB"},"snippet":{"title":"Artist - Song (Karaoke)","channelTitle":"Zoom Karaoke Official","channelId":"UCrk8mp-ugqtAbjif6JARjlw","description":"Contains a low-volume vocal guide."}},
-            {"id":{"videoId":"CCCCCCCCCCC"},"snippet":{"title":"Artist - Song (Karaoke)","channelTitle":"Sing King","channelId":"other"}}
-            ]}
-            """))
-        {
-            Check(YouTubeMusicLookup.KaraokeMatches(karaoke.RootElement).Single().Id == "AAAAAAAAAAA",
-                "Karaoke search returns approved-channel metadata and excludes results advertising a vocal guide.");
-        }
+        await KaraokeMetadataChecks();
         await RecordingChecks();
         await ClientChecks();
         await MonitorChecks();
@@ -55,6 +45,93 @@ internal static class SpotifyChecks
         await blocking.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
         await worker.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
         Check(blocking.Cancelled, "Disposing the real monitoring worker cancels an in-flight lookup promptly.");
+    }
+
+    private static async Task KaraokeMetadataChecks()
+    {
+        const string approved = "UCwTRjvjVge51X-ILJ4i22ew";
+        const string sample = "Fictional Artist - Imaginary Song";
+        object Hit(string id, string label, string description = "", string channelId = approved) =>
+            new { id = new { videoId = id }, snippet = new { title = sample + label, channelTitle = "Sing King", channelId, description } };
+        var matches = JsonSerializer.Serialize(new
+        {
+            items = new[]
+            {
+                Hit("AAAAAAAAAAA", " &amp; Guest (Karaoke With Lyrics)", "Includes no lead vocals."),
+                Hit("AAAAAAAAAAA", " (Karaoke With Lyrics)"),
+                Hit("BBBBBBBBBBB", " (Karaoke With Lyrics)", "Contains a low-volume vocal guide."),
+                Hit("CCCCCCCCCCC", " (Karaoke With Lyrics)", channelId: "unapproved"),
+                Hit("DDDDDDDDDDD", " (Karaoke)"),
+                Hit("EEEEEEEEEEE", " (Karaoke Preview With Lyrics)"),
+                Hit("FFFFFFFFFFF", " (Karaoke With Lyrics)"),
+                Hit("GGGGGGGGGGG", " (Karaoke With Lyrics)"),
+                Hit("HHHHHHHHHHH", " (Karaoke With Lyrics)", "This version has no lyrics."),
+                Hit("IIIIIIIIIII", " (Karaoke)", "Lyrics are displayed on screen. Lead vocals removed."),
+                Hit("JJJJJJJJJJJ", " (Karaoke With Lyrics)"),
+                Hit("invalid", " (Karaoke With Lyrics)"),
+                Hit("KKKKKKKKKKK", " (Karaoke With Lyrics) [Official Audio]"),
+                Hit("LLLLLLLLLLL", " (Karaoke With Lyrics)", "This upload uses a still image.")
+            }
+        });
+        var handler = new Handler();
+        using var http = new HttpClient(handler);
+        handler.Replies.Enqueue(request =>
+        {
+            Check(request.RequestUri?.AbsolutePath == "/youtube/v3/search" &&
+                request.RequestUri.Query.Contains("q=Sample%20Artist%20%26%20Demo%20karaoke%20with%20lyrics"),
+                "Karaoke discovery sends the keyword and lyrics qualifier to the official search endpoint.");
+            Check(request.Headers.GetValues("X-Goog-Api-Key").Single() == "fixture-key", "The search credential stays in the request header.");
+            return Json(matches);
+        });
+        handler.Replies.Enqueue(request =>
+        {
+            Check(request.RequestUri?.AbsolutePath == "/youtube/v3/videos" &&
+                request.RequestUri.Query.Split("&id=")[^1].Split(',').Order().SequenceEqual(
+                    new[] { "AAAAAAAAAAA", "DDDDDDDDDDD", "EEEEEEEEEEE", "FFFFFFFFFFF", "GGGGGGGGGGG", "HHHHHHHHHHH",
+                        "IIIIIIIIIII", "JJJJJJJJJJJ", "KKKKKKKKKKK", "LLLLLLLLLLL" }),
+                "One official metadata request batches only the unique eligible video IDs.");
+            return Json("""
+                {"items":[
+                {"id":"DDDDDDDDDDD","contentDetails":{"duration":"PT2M"},"statistics":{"viewCount":"0"}},
+                {"id":"AAAAAAAAAAA","contentDetails":{"duration":"PT3M9S"},"statistics":{"viewCount":"411002","likeCount":"7"}},
+                {"id":"EEEEEEEEEEE","contentDetails":{"duration":"PT2M"}},
+                {"id":"GGGGGGGGGGG","contentDetails":{"duration":"PT40S"}},
+                {"id":"HHHHHHHHHHH","contentDetails":{"duration":"PT2M"}},
+                {"id":"IIIIIIIIIII","contentDetails":{"duration":"PT2M"}},
+                {"id":"JJJJJJJJJJJ","contentDetails":{"duration":"malformed"},"statistics":{"viewCount":"-1","likeCount":"18446744073709551616"}},
+                {"id":"KKKKKKKKKKK","contentDetails":{"duration":"PT2M"}},
+                {"id":"LLLLLLLLLLL","contentDetails":{"duration":"PT2M"}},
+                {"id":"XXXXXXXXXXX","contentDetails":{"duration":"PT2M"}}
+                ]}
+                """);
+        });
+        var videos = await YouTubeMusicLookup.LookupKaraokeAsync(http, "fixture-key", "Sample Artist & Demo", default);
+        Check(videos.Length == 10 && handler.Methods.SequenceEqual(new[] { "GET", "GET" }),
+            "Lookup preserves ordinary candidates while dropping invalid, duplicate, unapproved and guide-vocal results.");
+        Check(videos[0] is { Id: "AAAAAAAAAAA", ChannelId: approved, Channel: "Sing King", DurationSeconds: 189, ViewCount: 411002, LikeCount: 7, HasKaraokeLyricsEvidence: true } &&
+            videos[0].Title == sample + " & Guest (Karaoke With Lyrics)",
+            "Karaoke metadata retains the full title, source channel, exact available counts and affirmative lyrics evidence.");
+        Check(videos[1] is { Id: "DDDDDDDDDDD", ViewCount: 0, LikeCount: null, HasKaraokeLyricsEvidence: false } &&
+            videos[2] is { Id: "EEEEEEEEEEE", DurationSeconds: 120, HasKaraokeLyricsEvidence: false } &&
+            videos[3] is { Id: "FFFFFFFFFFF", DurationSeconds: null, HasKaraokeLyricsEvidence: false } &&
+            videos[4] is { Id: "GGGGGGGGGGG", DurationSeconds: 40, HasKaraokeLyricsEvidence: false } &&
+            videos[5] is { Id: "HHHHHHHHHHH", HasKaraokeLyricsEvidence: false } &&
+            videos[6] is { Id: "IIIIIIIIIII", HasKaraokeLyricsEvidence: true } &&
+            videos[7] is { Id: "JJJJJJJJJJJ", DurationSeconds: null, ViewCount: null, LikeCount: null, HasKaraokeLyricsEvidence: false } &&
+            videos[8] is { Id: "KKKKKKKKKKK", DurationSeconds: 120, HasKaraokeLyricsEvidence: false } &&
+            videos[9] is { Id: "LLLLLLLLLLL", DurationSeconds: 120, HasKaraokeLyricsEvidence: false },
+            "Only affirmative lyrics and full-length metadata qualify. Unknown counts and duration stay unknown.");
+
+        handler.Replies.Enqueue(_ => Json(matches));
+        handler.Replies.Enqueue(_ => new(HttpStatusCode.ServiceUnavailable));
+        var fallback = await YouTubeMusicLookup.LookupKaraokeAsync(http, "fixture-key", "Sample Artist", default);
+        Check(fallback.Select(video => video.Id).SequenceEqual(videos.Select(video => video.Id)) &&
+            fallback.All(video => video.DurationSeconds is null && !video.HasKaraokeLyricsEvidence),
+            "A details failure keeps the existing links but cannot produce an evidence-backed recommendation.");
+
+        handler.Replies.Enqueue(_ => Json("""{"items":[]}"""));
+        var missing = await YouTubeMusicLookup.LookupKaraokeAsync(http, "fixture-key", "Sample Artist", default);
+        Check(missing.Length == 0 && handler.Methods.Count == 5, "An empty search skips the details request.");
     }
 
     private static void OutputRecoveryChecks()
