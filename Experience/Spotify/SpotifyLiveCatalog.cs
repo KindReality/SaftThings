@@ -33,6 +33,11 @@ internal sealed record LiveTrack(string Id, string Title, string Artist, string 
     }
 }
 internal sealed record LiveSearchPage(LiveTrack[] Tracks, string[] Artists, string[] Albums, int? Next);
+internal sealed record LiveNativeQueue(int Count, string? FirstTrackId, string? FirstLinkedFromId, string? FirstIsrc)
+{
+    internal bool ContainsOnly(LiveTrack track) => Count == 1 && track.Matches(new SpotifyPlayback
+        { ItemId = FirstTrackId, LinkedFromId = FirstLinkedFromId, Isrc = FirstIsrc });
+}
 
 internal sealed partial class SpotifyPlaybackClient
 {
@@ -62,10 +67,58 @@ internal sealed partial class SpotifyPlaybackClient
 
     internal async Task<int> LiveNativeQueueCountAsync(CancellationToken token)
     {
+        return (await ReadLiveNativeQueueAsync(token)).Count;
+    }
+
+    internal async Task<LiveNativeQueue> ReadLiveNativeQueueAsync(CancellationToken token)
+    {
         using var result = await ReadLiveDocumentAsync("/me/player/queue", token);
         if (!result.RootElement.TryGetProperty("queue", out var queue) || queue.ValueKind != JsonValueKind.Array)
             throw new InvalidOperationException("Spotify did not return its upcoming queue.");
-        return queue.GetArrayLength();
+        var count = queue.GetArrayLength();
+        var first = count > 0 ? ParseLiveTrack(queue[0]) : null;
+        return new(count, first?.Id, first?.LinkedFromId, first?.Isrc);
+    }
+
+    internal async Task<LiveNativeQueue> CommitLiveNextAsync(LiveTrack current, string? confirmedTrackId,
+        string nextId, string host, CancellationToken token, string? confirmedDeviceId = null)
+    {
+        var next = await LiveTrackAsync(nextId, token);
+        var queue = await ReadLiveNativeQueueAsync(token);
+        if (queue.ContainsOnly(next)) return queue;
+        if (queue.Count != 0) throw new InvalidOperationException("Spotify already has upcoming tracks outside Live.");
+        var player = await ReadAsync(token);
+        if (player?.Playing != true || !player.DeviceActive || player.DeviceRestricted || player.DeviceId is null ||
+            !string.Equals(player.DeviceName, host, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(player.DeviceType, "Computer", StringComparison.OrdinalIgnoreCase) ||
+            (confirmedDeviceId is not null && player.DeviceId != confirmedDeviceId) ||
+            !current.Matches(player, confirmedTrackId) || player.PositionSeconds is not { } position ||
+            player.DurationSeconds is not { } duration || duration - position is < 5 or > 22)
+            throw new InvalidOperationException("The current Beta song is outside the safe queue commitment window.");
+        var session = await ConnectedAsync(token);
+        // Submit one entry only. A lost response is resolved by observation; the caller persists its intent first.
+        using var response = await SendSpotifyAsync(session, HttpMethod.Post,
+            "/me/player/queue?uri=" + Uri.EscapeDataString("spotify:track:" + next.Id) +
+            "&device_id=" + Uri.EscapeDataString(player.DeviceId), null, token);
+        RequireSuccess(response);
+        return await ReadLiveNativeQueueAsync(token);
+    }
+
+    internal async Task AdvanceLiveNextAsync(LiveTrack next, string host, CancellationToken token,
+        LiveTrack? current = null, string? confirmedTrackId = null)
+    {
+        if (!(await ReadLiveNativeQueueAsync(token)).ContainsOnly(next))
+            throw new InvalidOperationException("Spotify did not confirm the committed next track.");
+        var player = await ReadAsync(token);
+        if (player is null || !player.DeviceActive || player.DeviceRestricted || player.DeviceId is null ||
+            !string.Equals(player.DeviceName, host, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(player.DeviceType, "Computer", StringComparison.OrdinalIgnoreCase) ||
+            (player.Playing && (current is null || !current.Matches(player, confirmedTrackId))))
+            throw new InvalidOperationException("Beta is not ready to advance the committed track.");
+        var session = await ConnectedAsync(token);
+        using var response = await SendSpotifyAsync(session, HttpMethod.Post,
+            "/me/player/next?device_id=" + Uri.EscapeDataString(player.DeviceId), null, token);
+        RequireSuccess(response);
     }
 
     internal async Task<LiveTrack> RandomLiveTrackAsync(string playlist, CancellationToken token, int? selectionIndex = null)

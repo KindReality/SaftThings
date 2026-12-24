@@ -16,7 +16,7 @@ internal sealed class YouTubeWatchException(string message) : InvalidOperationEx
 internal sealed record YouTubeWatchSample(bool Target, bool Video, bool Advertisement, bool Error, bool Fullscreen,
     bool Paused, bool Ended, bool MediaReady, double Position, bool Restarted,
     string Page = "unknown", bool Player = false, bool Hidden = false, bool FullscreenEnabled = false,
-    string FullscreenFailure = "none", bool Focused = false, bool FullscreenAttempted = false);
+    string FullscreenFailure = "none", bool Focused = false, bool FullscreenAttempted = false, double? Duration = null);
 
 internal enum YouTubeFullscreenGesture { PlayerShortcut, FullscreenButton }
 
@@ -122,11 +122,11 @@ internal sealed class YouTubeWatchPlayback
     }
 }
 
-// Native YouTube watch page for Live. Spotify owns the audio; this dedicated browser
-// stays muted from process creation, and the window is parked until playback is ready.
+// Native YouTube watch page for Live. Exclusive audio and legacy muted visuals
+// use the same owned browser and confirmed playback lifecycle.
 internal sealed class YouTubeWatchPlayer : IYouTubePlayer
 {
-    private sealed record Settings(bool Loop, bool Paused, long Restart = 0);
+    private sealed record Settings(bool Loop, bool Paused, bool Mute, double Volume, long Restart = 0);
     private sealed record Placement(Rectangle Bounds, nint Experience);
     private readonly BackgroundBrowser _browser;
     private readonly CancellationTokenSource _stop = new();
@@ -139,7 +139,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
     private volatile YouTubeWatchException? _failure;
     private bool _revealed;
     private Placement? _placement;
-    private double _position = double.NaN;
+    private double _position = double.NaN, _duration = double.NaN;
     private static readonly JsonSerializerOptions SampleJson = new(JsonSerializerDefaults.Web);
 
     public string Status => _status;
@@ -150,18 +150,25 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
         get { var position = Volatile.Read(ref _position); return double.IsFinite(position) ? position : null; }
     }
 
+    public double? DurationSeconds
+    {
+        get { var duration = Volatile.Read(ref _duration); return double.IsFinite(duration) ? duration : null; }
+    }
+
     internal YouTubeWatchPlayer(ExperienceRequest request, YouTubeOptions options, string display)
     {
         var video = YouTubeVideo.Parse(request.Value);
-        _settings = new(request.Loop, false);
+        _settings = new(request.Loop, false, request.Mute, request.VolumePercent);
         var root = string.IsNullOrWhiteSpace(options.BrowserProfileDirectory)
             ? Path.Combine(ApplicationPaths.DataRoot(), "YouTube", "BrowserProfiles")
             : Path.GetFullPath(Environment.ExpandEnvironmentVariables(options.BrowserProfileDirectory));
         var name = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(display.ToUpperInvariant())))[..16];
         var profile = Path.Combine(root, name + "-watch");
+        string[] arguments = ["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
+            "--disable-renderer-backgrounding", "--disable-background-timer-throttling"];
+        if (request.Mute) arguments = [.. arguments, "--mute-audio"];
         _browser = new(options.ExecutablePath, profile, "about:blank", BackgroundBrowserControl.RemoveStalePort,
-            ["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "--mute-audio",
-             "--disable-renderer-backgrounding", "--disable-background-timer-throttling"], startParked: true);
+            arguments, startParked: true);
         // The manager also has its own readiness timeout. Complete our diagnostic
         // first, leaving time for the manager to report the classified failure.
         var readySeconds = Math.Max(0.25, Math.Min(30, options.ReadyTimeoutSeconds) - 1);
@@ -170,7 +177,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
 
     public Task WaitPlayingAsync(CancellationToken cancellation) => _playing.Task.WaitAsync(cancellation);
 
-    public void Update(bool loop, bool mute, double volume) => _settings = _settings with { Loop = loop };
+    public void Update(bool loop, bool mute, double volume) => _settings = _settings with { Loop = loop, Mute = mute, Volume = volume };
     public void SetPaused(bool paused) => _settings = _settings with { Paused = paused };
     public void Restart() => _settings = _settings with { Restart = _settings.Restart + 1, Paused = false };
 
@@ -247,7 +254,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
                 {
                     using var result = await control.CallAsync("Runtime.evaluate", new
                     {
-                        expression = WatchExpression(videoId, paused, settings.Loop, settings.Restart != restart),
+                        expression = WatchExpression(videoId, paused, settings.Loop, settings.Restart != restart, settings.Mute, settings.Volume),
                         returnByValue = true,
                         userGesture = true
                     }, phaseToken);
@@ -266,6 +273,8 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
                     if (sample.Restarted) restart = settings.Restart;
                     if (sample.Target && sample.Video && !sample.Advertisement && double.IsFinite(sample.Position))
                         Interlocked.Exchange(ref _position, sample.Position);
+                    if (sample.Target && !sample.Advertisement && sample.Duration is { } duration && double.IsFinite(duration) && duration > 0)
+                        Interlocked.Exchange(ref _duration, duration);
                     playback.Observe(sample, watch.Elapsed, paused, settings.Loop);
                     if (playback.NextFullscreenGesture(sample, watch.Elapsed, paused) is { } gesture)
                         await SendFullscreenGestureAsync(control, videoId, gesture, phaseToken);
@@ -297,7 +306,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
         }
     }
 
-    private static string WatchExpression(string videoId, bool paused, bool loop, bool restart) => $$"""
+    private static string WatchExpression(string videoId, bool paused, bool loop, bool restart, bool mute, double volume) => $$"""
         (()=>{
             const sample={target:false,player:false,video:false,advertisement:false,error:false,fullscreen:false,
                 paused:true,ended:false,mediaReady:false,position:0,restarted:false,page:'other',hidden:document.hidden,
@@ -324,7 +333,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
             if(!video)return sample;
             sample.video=true;
             sample.advertisement=player.classList.contains('ad-showing')||player.classList.contains('ad-interrupting');
-            video.muted=true;video.volume=0;video.loop={{(loop ? "true" : "false")}};
+            video.muted={{(mute ? "true" : "false")}};video.volume={{JsonSerializer.Serialize(mute ? 0 : Math.Clamp(volume / 100, 0, 1))}};video.loop={{(loop ? "true" : "false")}};
             if({{(restart ? "true" : "false")}}&&!sample.advertisement&&video.readyState>0){video.currentTime=0;sample.restarted=true;}
             if({{(paused ? "true" : "false")}}){if(!video.paused)video.pause();}
             else if(video.paused&&!video.ended){video.play().catch(()=>{});}
@@ -342,6 +351,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
             sample.error=!!video.error;
             sample.paused=video.paused;sample.ended=video.ended;
             sample.position=Number.isFinite(video.currentTime)?video.currentTime:0;
+            sample.duration=Number.isFinite(video.duration)?video.duration:null;
             return sample;
         })()
         """;

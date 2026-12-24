@@ -158,6 +158,13 @@ internal static class BackgroundChecks
         Check(players[4].Disposed && !visibility.Any(v => v.Id == "old") && !reports.Any(r => r.Id == "old"),
             "Late failure on a superseded request cannot restore over a newer music video.");
         Check(surface.Fades.All(fade => !fade) && suppressions.Count == 0, "Live never fades to black or stops the parked visualization process.");
+        manager.Handle(surface, Request("L3Dp4oGkn3k", "audio") with { Source = "NexusLiveAudio", Mute = false });
+        await Until(() => players.Last().Value == "L3Dp4oGkn3k" && !players.Last().Muted);
+        players.Last().Playing.TrySetResult();
+        await Until(() => reports.Contains(("audio", "youtube.playing")));
+        Check(!players.Last().Muted, "Exclusive Live video uses its own audio while legacy visuals remain muted.");
+        players.Last().CurrentStatus = "Ended"; manager.Refresh();
+        await Until(() => reports.Contains(("audio", "youtube.stopped")));
     }
     private sealed class Surface : IBackgroundSurface
     {

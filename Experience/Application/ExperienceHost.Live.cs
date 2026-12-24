@@ -14,8 +14,8 @@ internal sealed partial class ExperienceHost
     private readonly YouTubeMusicLookup _liveVideos = new();
     private string? _liveItemId, _liveDisplay, _liveVideoRequest, _liveProvider, _liveDeviceId;
     private string? _liveVideoAttempt, _liveVideoFailure;
-    private string? _liveConfirmedTrackId;
-    private bool _liveVideoVisible, _liveSpotifyWindowFallback;
+    private string? _liveConfirmedTrackId, _liveQueuedForItemId, _liveQueuedTrackId;
+    private bool _liveVideoVisible, _liveSpotifyWindowFallback, _liveVideoAudio;
     private LiveTrack? _liveTrack;
     private string _livePhase = "idle";
     private double? _livePosition;
@@ -42,14 +42,14 @@ internal sealed partial class ExperienceHost
                     throw new InvalidOperationException("Live requires its named Alpha catalog or Beta presentation host.");
                 var value = message.Body.TryGetProperty("value", out var argument) ? argument.GetString() ?? "" : "";
                 var offset = message.Body.TryGetProperty("offset", out var page) && page.TryGetInt32(out var n) ? n : 0;
-                object result;
+                object result = new { };
                 if (render)
                 {
                     await _liveGate.WaitAsync(token);
                     try
                     {
                         if (message.IsExpired(DateTimeOffset.UtcNow)) throw new InvalidOperationException("Live media request expired.");
-                        if (action == "live_render_video") await StartLiveVideoAsync(value, token);
+                        if (action is "live_render_video" or "live_render_song") await StartLiveVideoAsync(value, token, action == "live_render_song");
                         else if (action == "live_render_spotify") await PrepareLiveSpotifyAsync(value, token);
                         else if (action == "live_render_stop") await StopLivePresentationAsync(token);
                         else if (action is "live_render_pause" or "live_render_resume")
@@ -63,7 +63,7 @@ internal sealed partial class ExperienceHost
                 {
                     var spotify = LiveSpotify();
                     if (action == "live_search") result = await spotify.SearchLiveAsync(value, offset, token);
-                    else if (action == "live_native_queue") result = new { count = await spotify.LiveNativeQueueCountAsync(token) };
+                    else if (action == "live_native_queue") result = await spotify.ReadLiveNativeQueueAsync(token);
                     else if (action == "live_fallback")
                         result = await spotify.RandomLiveTrackAsync(value, token, offset > 0 ? offset - 1 : null);
                     else if (action == "live_find_video")
@@ -88,7 +88,42 @@ internal sealed partial class ExperienceHost
                         try
                         {
                             if (message.IsExpired(DateTimeOffset.UtcNow)) throw new InvalidOperationException("Live media request expired.");
-                            if (action == "live_start") await StartLiveSpotifyAsync(value, spotify, token);
+                            if (action == "live_queue_next")
+                            {
+                                var parts = value.Split(':', 2);
+                                if (parts.Length != 2 || parts[0] != _liveItemId || _liveTrack is not { } current)
+                                    throw new InvalidOperationException("The current Live song changed before commitment.");
+                                if (_liveQueuedForItemId == parts[0])
+                                {
+                                    if (_liveQueuedTrackId != parts[1]) throw new InvalidOperationException("A next song is already committed.");
+                                    result = await spotify.ReadLiveNativeQueueAsync(token);
+                                }
+                                else
+                                {
+                                    _liveQueuedForItemId = parts[0];
+                                    _liveQueuedTrackId = parts[1];
+                                    result = await spotify.CommitLiveNextAsync(current, _liveConfirmedTrackId, parts[1], LivePlaybackHost, token, _liveDeviceId);
+                                }
+                            }
+                            else if (action == "live_adopt")
+                            {
+                                var parts = value.Split(':', 2);
+                                if (parts.Length != 2 || !Guid.TryParseExact(parts[0], "N", out _)) throw new ArgumentException("Invalid Live adoption.");
+                                var next = await spotify.LiveTrackAsync(parts[1], token);
+                                await RecoverLiveSpotifyAsync(parts[0], next, false, spotify, token);
+                            }
+                            else if (action == "live_advance_next")
+                            {
+                                var parts = value.Split(':', 2);
+                                if (parts.Length != 2 || !Guid.TryParseExact(parts[0], "N", out _)) throw new ArgumentException("Invalid Live advance.");
+                                var next = await spotify.LiveTrackAsync(parts[1], token);
+                                if (parts[0] == _liveItemId)
+                                    await spotify.AdvanceLiveNextAsync(next, LivePlaybackHost, token, _liveTrack, _liveConfirmedTrackId);
+                                else if (_liveItemId is null || _livePhase == "ended")
+                                    await spotify.AdvanceLiveNextAsync(next, LivePlaybackHost, token);
+                                else throw new InvalidOperationException("The Live song changed before advance.");
+                            }
+                            else if (action == "live_start") await StartLiveSpotifyAsync(value, spotify, token);
                             else if (action == "live_recover") await RecoverLiveItemAsync(value, spotify, token);
                             else if (action == "live_reassert") await ReassertLiveSpotifyAsync(value, spotify, token);
                             else if (action == "live_stop") await StopLiveSpotifyAsync(spotify, token);
@@ -96,7 +131,7 @@ internal sealed partial class ExperienceHost
                                 await SetLiveSpotifyPausedAsync(value, action == "live_pause", spotify, token);
                             else if (action == "live_pause_beta") await spotify.PauseLiveLocalAsync(LivePlaybackHost, null, token);
                             else if (action != "live_status") throw new ArgumentException("Invalid Live playback command.");
-                            result = await ReadLiveSpotifyStateAsync(spotify, token);
+                            if (action != "live_queue_next") result = await ReadLiveSpotifyStateAsync(spotify, token);
                         }
                         finally { _liveGate.Release(); }
                     }
@@ -189,6 +224,11 @@ internal sealed partial class ExperienceHost
             !string.Equals(playback.DeviceType, "Computer", StringComparison.OrdinalIgnoreCase) ||
             await spotify.VerifyLiveRecordingAsync(track, playback, token, acceptRemaster: true) is not { } confirmed)
             return false;
+        if (_liveItemId != itemId)
+        {
+            _livePosition = _liveDuration = null;
+            _liveExpectedEnd = _liveMissingSince = null;
+        }
         _liveItemId = itemId; _liveTrack = track; _liveProvider = "spotify";
         ObserveLivePlayback(track, confirmed);
         return true;
@@ -248,7 +288,8 @@ internal sealed partial class ExperienceHost
         _youtube.Handle(surface, new ExperienceRequest
         {
             Experience = "youtube", Command = paused ? "pause" : "resume", DisplayName = display,
-            RequestId = Guid.NewGuid().ToString("N"), PlaybackRequestId = request, Source = "NexusLive", Mute = true,
+            RequestId = Guid.NewGuid().ToString("N"), PlaybackRequestId = request,
+            Source = _liveVideoAudio ? "NexusLiveAudio" : "NexusLive", Mute = !_liveVideoAudio,
         });
     }
 
@@ -349,7 +390,7 @@ internal sealed partial class ExperienceHost
             }
         }
         return new { itemId = _liveItemId, track = _liveTrack, provider = _liveProvider, phase = _livePhase,
-            positionSeconds = _livePosition, deviceName = actualDevice, expectedDevice = LivePlaybackHost,
+            positionSeconds = _livePosition, durationSeconds = _liveDuration, deviceName = actualDevice, expectedDevice = LivePlaybackHost,
             actualTrackId, actualLinkedFromId, actualIsrc, confirmedTrackId = _liveConfirmedTrackId,
             deviceVerified = (_livePhase is "playing" or "paused" && string.Equals(actualDevice, LivePlaybackHost, StringComparison.OrdinalIgnoreCase)) ||
                 (_livePhase == "ended" && _liveDeviceId is not null),
@@ -369,14 +410,14 @@ internal sealed partial class ExperienceHost
         _liveExpectedEnd = _liveMissingSince = null;
     }
 
-    private async Task StartLiveVideoAsync(string value, CancellationToken token)
+    private async Task StartLiveVideoAsync(string value, CancellationToken token, bool audio)
     {
         var parts = value.Split(':', 2);
         if (parts.Length != 2 || !Guid.TryParseExact(parts[0], "N", out _) ||
             !Regex.IsMatch(parts[1], @"\A[A-Za-z0-9_-]{11}\z")) throw new ArgumentException("Invalid Live music video.");
         if (_liveItemId == parts[0] && _liveVideoAttempt == parts[1]) return;
-        // Spotify owns the audio track. Its visualization remains on screen while
-        // we attempt a muted music video, and a failed attempt does not change audio.
+        // Keep the visualization while the chosen video loads. Exclusive audio
+        // is requested only after Nexus observes an idle Spotify player.
         await PrepareLiveSpotifyAsync(parts[0], token);
         var display = _liveDisplay ?? throw new InvalidOperationException("Beta display is unavailable.");
         var surface = _displays.Select(display) ?? throw new InvalidOperationException("Beta display is unavailable.");
@@ -384,6 +425,7 @@ internal sealed partial class ExperienceHost
         try
         {
             _liveVideoAttempt = parts[1];
+            _liveVideoAudio = audio;
             _liveVideoFailure = null;
             _liveProvider = "youtube";
             _livePhase = "starting";
@@ -392,7 +434,7 @@ internal sealed partial class ExperienceHost
             var request = new ExperienceRequest
             {
                 Experience = "youtube", Command = "play", Value = parts[1], DisplayName = display,
-                RequestId = requestId, Source = "NexusLive", Loop = false, Mute = true,
+                RequestId = requestId, Source = audio ? "NexusLiveAudio" : "NexusLive", Loop = false, Mute = !audio,
             };
             _youtube.Handle(surface, request);
             bool ready;
@@ -535,9 +577,10 @@ internal sealed partial class ExperienceHost
     {
         _liveVideoRequest = null;
         _liveVideoVisible = false;
+        _liveVideoAudio = false;
         _liveProvider = "spotify";
         _livePhase = "ready";
-        _livePosition = null;
+        _livePosition = _liveDuration = null;
     }
 
     private async Task PrepareLivePresentationAsync(string itemId, string provider,
@@ -557,6 +600,7 @@ internal sealed partial class ExperienceHost
             _liveVideoFailure = null;
             _livePhase = "starting";
             _livePosition = 0;
+            _liveDuration = null;
             if (_spotifySessionDisplay is { } spotifyDisplay) await StopSpotifyAmbientAsync(spotifyDisplay, token);
             if (_streaming is not null) await _streaming.StopAsync(token);
             await prepare(surface, display);
@@ -572,22 +616,28 @@ internal sealed partial class ExperienceHost
     private object ReadLivePresentationState()
     {
         var spotifyRunning = _spotifyApplication.ProcessIds().Length > 0;
-        if (_liveProvider == "youtube" && _livePhase == "playing" && _liveDisplay is { } display && _liveVideoRequest is { } request)
+        if (_liveProvider == "youtube" && _livePhase is "playing" or "paused" or "unconfirmed" &&
+            _liveDisplay is { } display && _liveVideoRequest is { } request)
         {
             var playback = _youtube.LivePlayback(display, request);
             if (playback is null) _livePhase = "interrupted";
             else
             {
                 _livePosition = playback.Value.Position;
-                // The video is only a visual for the Spotify track. Its end or
-                // failure is handled by the manager and does not end the song.
+                _liveDuration = playback.Value.Duration;
+                if (_liveVideoAudio)
+                    _livePhase = playback.Value.Status switch
+                    {
+                        "Ended" => "ended", "Paused" => "paused", "Playing" => "playing", _ => "unconfirmed"
+                    };
             }
         }
         var spotifyViewReady = _liveDisplay is { } activeDisplay && LiveSpotifyViewReady(activeDisplay);
         if (_liveProvider == "spotify" && _livePhase is "ready" or "recovering")
             _livePhase = !spotifyRunning ? "idle" : spotifyViewReady ? "ready" : "recovering";
-        return new { itemId = _liveItemId, provider = _liveProvider, phase = _livePhase, positionSeconds = _livePosition,
+        return new { itemId = _liveItemId, provider = _liveProvider, phase = _livePhase, positionSeconds = _livePosition, durationSeconds = _liveDuration,
             host = _options.EffectiveDeviceName, spotifyRunning, videoVisible = _liveVideoVisible,
+            deviceVerified = _liveVideoAudio && _livePhase is "playing" or "paused" or "ended",
             spotifyViewReady, visualMode = _liveVideoVisible ? "youtube" : _spotifyInFront ? "spotify" : "gforce",
             videoAttempt = _liveVideoAttempt, videoFailure = _liveVideoFailure };
     }
@@ -601,10 +651,11 @@ internal sealed partial class ExperienceHost
         _liveVideoAttempt = null;
         _liveVideoFailure = null;
         _liveVideoVisible = false;
+        _liveVideoAudio = false;
         _liveVideoReady?.TrySetResult(false);
         _liveItemId = _liveProvider = _liveDisplay = null;
         _livePhase = "idle";
-        _livePosition = null;
+        _livePosition = _liveDuration = null;
         if (provider == "youtube" && display is not null && request is not null && _youtube.Owns(display, request))
         {
             await _youtube.ReleaseAsync(display, token, request);
@@ -641,7 +692,13 @@ internal sealed partial class ExperienceHost
         if (name == "youtube.playing") _liveVideoReady?.TrySetResult(true);
         else if (name is "youtube.failed" or "youtube.stopped")
         {
-            LiveSpotifyFallback();
+            if (_liveVideoAudio && _livePhase != "starting")
+            {
+                _livePhase = name == "youtube.stopped" ? "ended" : "failed";
+                _liveVideoRequest = null;
+                _liveVideoVisible = false;
+            }
+            else LiveSpotifyFallback();
             _liveVideoReady?.TrySetResult(false);
         }
     }

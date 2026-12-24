@@ -40,11 +40,11 @@ internal sealed class YouTubeManager(
     private readonly Dictionary<string, Slot> _slots = new(StringComparer.OrdinalIgnoreCase);
     private readonly AsyncTaskScope _tasks = new("YouTube backgrounds");
     private bool _stopping, _standby;
-    private static bool IsLive(ExperienceRequest request) => request.Source == "NexusLive";
+    private static bool IsLive(ExperienceRequest request) => request.Source is "NexusLive" or "NexusLiveAudio";
     internal void Handle(IBackgroundSurface surface, ExperienceRequest request)
     {
         if (_stopping) return;
-        if (IsLive(request)) request = request with { Mute = true };
+        if (request.Source == "NexusLive") request = request with { Mute = true };
         if (!_slots.TryGetValue(surface.DisplayName, out var slot)) _slots.Add(surface.DisplayName, slot = new(surface));
         if (slot.Request is not null && slot.Priority > request.EffectivePriority)
         {
@@ -149,13 +149,13 @@ internal sealed class YouTubeManager(
             slot.Player = createPlayer is not null ? createPlayer(request, settings.YouTube, slot.Surface.DisplayName) :
                 live ? new YouTubeWatchPlayer(request, settings.YouTube, slot.Surface.DisplayName) :
                 new YouTubePlayer(request, settings.YouTube, slot.Surface.DisplayName);
-            slot.Player.Update(slot.Request!.Loop, live || slot.Request.Mute, slot.Request.VolumePercent);
+            slot.Player.Update(slot.Request!.Loop, slot.Request.Mute, slot.Request.VolumePercent);
             slot.Player.SetPaused(slot.Paused);
             slot.Player.SetStandby(_standby || !live && !slot.Surface.Available);
             // The watch player remembers the display bounds here but keeps its
             // own window parked until actual playback has been verified.
             slot.Player.Place(slot.Surface.Bounds, slot.Surface.Handle);
-            var readySeconds = live ? Math.Min(30, settings.YouTube.ReadyTimeoutSeconds) : settings.YouTube.ReadyTimeoutSeconds;
+            var readySeconds = live ? Math.Min(request.Source == "NexusLiveAudio" ? 12 : 30, settings.YouTube.ReadyTimeoutSeconds) : settings.YouTube.ReadyTimeoutSeconds;
             await slot.Player.WaitPlayingAsync(token).WaitAsync(TimeSpan.FromSeconds(readySeconds), token);
             token.ThrowIfCancellationRequested();
             if (live)
@@ -237,11 +237,11 @@ internal sealed class YouTubeManager(
     }
     internal bool Owns(string display, string requestId)
         => _slots.TryGetValue(display, out var slot) && slot.Request?.RequestId == requestId;
-    internal (string Status, double? Position)? LivePlayback(string display, string requestId)
+    internal (string Status, double? Position, double? Duration)? LivePlayback(string display, string requestId)
     {
         if (!_slots.TryGetValue(display, out var slot) || slot.Request?.RequestId != requestId) return null;
-        if (slot.Request.IsStop) return ("Ended", slot.Player?.PositionSeconds);
-        return slot.Player is { } player ? (player.Status, player.PositionSeconds) : null;
+        if (slot.Request.IsStop) return ("Ended", slot.Player?.PositionSeconds, slot.Player?.DurationSeconds);
+        return slot.Player is { } player ? (player.Status, player.PositionSeconds, player.DurationSeconds) : null;
     }
     internal bool Active(string display) => _slots.TryGetValue(display, out var slot) && slot.Request is not null;
     internal async Task ReleaseAsync(string display, CancellationToken cancellation, string? expectedRequest = null)
