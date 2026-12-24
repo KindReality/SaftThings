@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using PhotoBooth.Diagnostics;
+using PhotoBooth.Networking;
 using Forms = System.Windows.Forms;
 
 namespace Experience;
@@ -16,6 +17,7 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
     private readonly CaptureManager _captures = new();
     private readonly HomeAssistantManager _homeAssistant = new();
     private readonly LedOutputManager _leds = new();
+    private readonly TextDisplayManager _textDisplay = new(_dispatcher);
     internal async Task AllowConfiguredBackgroundAsync(string display)
     {
         await _homeAssistant.SuppressAsync(display, false);
@@ -73,6 +75,7 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
         if (!minimizedTogether) RemoveRestoreIcon();
         if (standbyChanged)
         {
+            if (standby) _textDisplay.CancelAll();
             _homeAssistant.SetStandby(standby);
             _captures.SetStandby(standby);
             _visualizations.SetStandby(standby);
@@ -148,6 +151,22 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
             Forms.Screen.AllScreens.Select(screen => screen.DeviceName).ToArray(), Forms.Screen.PrimaryScreen?.DeviceName, _options.DisplayAliases);
         return display is not null && _windows.TryGetValue(display, out var window) ? window : null;
     }
+    internal bool ShowText(TextDisplayEvent request, CommandPriority priority,
+        Func<CancellationToken, Task<string?>>? currentSpotifyTrack = null)
+    {
+        if (_disposed || _standby) return false;
+        var screens = Forms.Screen.AllScreens;
+        if (request.DisplayName != "*")
+        {
+            var display = OutputSelection.Display(request.DisplayName, _options.DefaultDisplayName,
+                screens.Select(screen => screen.DeviceName).ToArray(), Forms.Screen.PrimaryScreen?.DeviceName, _options.DisplayAliases);
+            screens = screens.Where(screen => screen.DeviceName.Equals(display, StringComparison.OrdinalIgnoreCase)).ToArray();
+        }
+        var accepted = false;
+        foreach (var screen in screens)
+            accepted |= _textDisplay.Show(screen.DeviceName, screen.Bounds, request, priority, currentSpotifyTrack);
+        return accepted;
+    }
     public void Refresh()
     {
         if (_disposed)
@@ -208,6 +227,7 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
         _visualizations.Refresh(_options, _windows.Values);
         _captures.Refresh(_options, _windows.Values);
         _homeAssistant.Refresh(_options, _windows.Values);
+        _textDisplay.Refresh(screens);
         UpdateLeds();
         var aliases = _options.DisplayAliases.Select(a => new
         {
@@ -260,6 +280,7 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
             return;
         _disposed = true;
         _timer.Stop();
+        _textDisplay.Dispose();
         RemoveRestoreIcon();
         SystemEvents.DisplaySettingsChanged -= DisplaySettingsChanged;
         await _leds.DisposeAsync();

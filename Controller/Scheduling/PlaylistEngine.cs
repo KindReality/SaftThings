@@ -256,8 +256,9 @@ internal sealed class PlaylistEngine : IAsyncDisposable
                                 return sent;
                             }
                         }
-                        var value = ControllerOptions.Text(command.Payload, "value");
-                        _log.Info("CommandSent", $"{playlist.Name}/{item.Name} → {outgoing.Device}" + (value is null ? "" : $" ({value})"), new { Playlist = playlist.Name, Item = item.Name, run.IsAmbient, outgoing.Priority, command.Transport, command.Type, outgoing.Device, Roles = ControllerOptions.Text(outgoing.Payload, "roles"), Value = value, chain.CorrelationId, SendLatencyMilliseconds = receipt.SentAt > 0 ? Stopwatch.GetElapsedTime(due, receipt.SentAt).TotalMilliseconds : (double?)null }, id);
+                        var isDisplayText = command.Type == "event" && TextDisplayEvent.IsTextDisplay(command.Payload);
+                        var value = isDisplayText ? ActivityLog.TextDisplaySummary(command.Payload) : ControllerOptions.Text(command.Payload, "value");
+                        _log.Info(isDisplayText ? "PlaylistTextEventSent" : "CommandSent", $"{playlist.Name}/{item.Name} → {outgoing.Device}" + (value is null ? "" : $" ({value})"), new { Playlist = playlist.Name, Item = item.Name, run.IsAmbient, outgoing.Priority, command.Transport, command.Type, outgoing.Device, Roles = ControllerOptions.Text(outgoing.Payload, "roles"), Value = value, chain.CorrelationId, SendLatencyMilliseconds = receipt.SentAt > 0 ? Stopwatch.GetElapsedTime(due, receipt.SentAt).TotalMilliseconds : (double?)null }, id);
                     }
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }

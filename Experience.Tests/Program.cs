@@ -4,6 +4,7 @@ internal static class TestSuites
 {
     public static async Task RunAsync(string[] arguments)
     {
+        if (arguments.SequenceEqual(["--text-display"])) { TextDisplayEventChecks.Run(); await TextDisplayChecks.Run(); return; }
         if (arguments.SequenceEqual(["--home-assistant-host"])) { await HomeAssistantBackgroundChecks.HostSmoke(); return; }
         if (arguments.SequenceEqual(["--home-assistant-background"])) { await HomeAssistantBackgroundChecks.Run(); return; }
         if (arguments.Length == 2 && arguments[0] == "--home-assistant-connect") { await HomeAssistantBackgroundChecks.Connect(arguments[1]); return; }

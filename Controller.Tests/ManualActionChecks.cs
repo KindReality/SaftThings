@@ -148,6 +148,55 @@ internal static class ManualActionChecks
                     var pinFile = File.ReadAllText(path);
                     try { await host.SavePinnedActionAsync(null, eventPin with { Id = Guid.NewGuid().ToString("N"), Name = "Projector / video" }); throw new Exception("Duplicate pin name was accepted."); }
                     catch (ArgumentException) { Check(File.ReadAllText(path) == pinFile, "Invalid pins never overwrite configuration"); }
+
+                    Descendants(page.Manual).OfType<Button>().Single(b => b.Text == "New pin").PerformClick();
+                    Button("Compose event").PerformClick();
+                    Field<ComboBox>("Event type").SelectedItem = "Display text";
+                    Check(Field<NumericUpDown>("Duration (seconds)").Value == TextDisplayEvent.DefaultDurationSeconds, "New text display events default to ten seconds");
+                    Field<ComboBox>("Destination device").Text = "test-output";
+                    Field<ComboBox>("Display").Text = "Projector";
+                    Field<NumericUpDown>("Duration (seconds)").Value = 7.5m;
+                    Field<TextBox>("Display message").Text = "Question?\r\nOne more line.";
+                    Field<TextBox>("Pin name").Text = "Trivia question";
+                    await page.Manual.SavePinAsync();
+                    await Until(() => host.Options.PinnedActions.Any(p => p.Name == "Trivia question"));
+                    var textPin = host.Options.PinnedActions.Single(p => p.Name == "Trivia question");
+                    page.Manual.LoadPin(textPin); page.RefreshState();
+                    Check(Field<ComboBox>("Event type").Text == "Display text" &&
+                        Field<TextBox>("Display message").Text.ReplaceLineEndings("\n") == "Question?\nOne more line.", "Text display pins reopen with their text and line breaks");
+                    Button("Run pin Trivia question").PerformClick();
+                    var sentText = await Packet(events, m => m.Event == TextDisplayEvent.Name);
+                    Check(sentText.Type == "event" && sentText.Device == "test-output" && TextDisplayEvent.Parse(sentText.Body) is
+                        { DisplayName: "Projector", DurationSeconds: 7.5, Value: "Question?\nOne more line." },
+                        "A text display pin sends a targeted event with its duration and message on the event port");
+                    await Until(() => host.Log.Snapshot().Any(e => e.Kind == "Event" && e.Message.StartsWith("Sent Display text • Projector") &&
+                        !e.Message.Contains("Question?")));
+
+                    var show = ShowConfiguration.From(host.Options);
+                    var trackKey = new string('a', 32);
+                    var textCommand = textPin.Command with { Payload = JsonSerializer.SerializeToElement(new
+                    {
+                        input = "text", @event = TextDisplayEvent.Name, value = "Question?\nOne more line.", durationSeconds = 7.5, displayName = "Projector",
+                        followUp = new { value = "Answer.", durationSeconds = 8 }, trackKey
+                    }) };
+                    using var editor = new PlaylistCommandEditor(textCommand, show, host.Options, [], [], () => { });
+                    var editedTextCommand = editor.Read();
+                    Check(TextDisplayEvent.Parse(editedTextCommand.Payload) is { FollowUp: { Value: "Answer.", DurationSeconds: 8 } } parsed &&
+                        parsed.TrackKey == trackKey, "The playlist editor preserves automation fields when editing a display text event");
+                    var newPlaylist = new PlaylistOptions { Name = "trivia", Items = [new() { Name = "question", Commands = [editedTextCommand] }] };
+                    await host.SaveShowAsync(show, show with { Playlists = [.. show.Playlists, newPlaylist] });
+                    await Until(() => host.Options.Playlists.Any(p => p.Name == newPlaylist.Name));
+                    await host.SendManualAsync(new() { Playlist = newPlaylist.Name });
+                    var scheduledText = await Packet(events, m => m.Event == TextDisplayEvent.Name && m.Context?.Playlist == newPlaylist.Name);
+                    Check(TextDisplayEvent.Parse(scheduledText.Body).TrackKey == trackKey && scheduledText.Device == "test-output",
+                        "A storyboard sends display text to its saved target with automation fields intact");
+                    await Until(() => host.Log.Snapshot().Any(e => e.Kind == "Event" && e.Message.StartsWith("trivia/question") &&
+                        e.Message.Contains("Display text • Projector") && !e.Message.Contains("Question?")));
+
+                    var invalidTextCommand = textCommand with { Payload = JsonSerializer.SerializeToElement(new
+                        { input = "text", @event = TextDisplayEvent.Name, value = "Question?", durationSeconds = 0 }) };
+                    try { PinnedActionOptions.ValidateCommand(invalidTextCommand, host.Options); throw new Exception("Invalid display duration was accepted."); }
+                    catch (ArgumentException) { Check(true, "Text display pins reject durations outside the allowed range"); }
                     Check(!form.OwnedForms.Any(), "Manual sending, pin editing and activity stay in one window");
                 }
                 catch (Exception ex) { done.TrySetException(ex); }

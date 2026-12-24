@@ -169,9 +169,16 @@ internal sealed partial class ExperienceHost
     private void ReceiveStreamingEvent(BroadcastEnvelope message)
     {
         if(message.Event!="streaming.requested")return;
-        if (message.Body.TryGetProperty("action", out var liveAction) && liveAction.ValueKind == JsonValueKind.String &&
-            liveAction.GetString() is { } live && live.StartsWith("live_", StringComparison.Ordinal))
-        { ReceiveLiveEvent(message, live); return; }
+        if (message.Body.TryGetProperty("action", out var actionField) && actionField.ValueKind == JsonValueKind.String &&
+            actionField.GetString() is { } routedAction)
+        {
+            if (routedAction.StartsWith("live_", StringComparison.Ordinal)) { ReceiveLiveEvent(message, routedAction); return; }
+            if (routedAction == "spotify_trivia_status")
+            {
+                _tasks.Run(token => SendSpotifyTriviaStatusAsync(message, token), "Read local Spotify song for trivia");
+                return;
+            }
+        }
         _tasks.Run(async token=>{
             SpotifyControlsState? spotifyControls = null;
             SpotifyLibraryPage? spotifyLibrary = null;

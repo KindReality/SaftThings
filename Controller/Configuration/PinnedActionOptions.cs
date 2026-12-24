@@ -37,7 +37,8 @@ internal sealed record PinnedActionOptions
             throw new ArgumentException("Choose a valid command or event.");
         if (command.Transport == "arduino" && (command.Type != "command" || command.Device == "*" || string.IsNullOrWhiteSpace(ControllerOptions.Text(command.Payload, "command"))))
             throw new ArgumentException("Arduino commands require a named device and command.");
-        if (command.Type == "event") ControllerOptions.RequireInput(command.Payload);
+        if (command.Type == "event") ControllerOptions.ValidateEventPayload(command.Payload);
+        else if (TextDisplayEvent.IsTextDisplay(command.Payload)) throw new ArgumentException("Display text must use the event message type.");
         VideoPlaybackSpeed.Read(command.Payload);
         if (VideoFadeCommand.IsFade(ControllerOptions.Text(command.Payload, "command")))
         {

@@ -451,7 +451,7 @@ internal sealed partial class ExperienceHost : IAsyncDisposable
         _audioPoll.Tick += (_, _) => _youtube.Refresh();
         _definitions = new(async definitions => { await _configuration.Store.ApplyControllerDefinitionsAsync(definitions); await _configuration.ReloadAsync(); });
         _localController = new(dispatcher, _definitions.ApplyAsync);
-        _listener = new(dispatcher, () => _options, HandleRequest, eventReceived: ReceiveStreamingEvent, discovered: () => _announcements.RequestAnnouncement(), deviceReceived: _externalDevices.Submit);
+        _listener = new(dispatcher, () => _options, HandleRequest, eventReceived: ReceiveEvent, discovered: () => _announcements.RequestAnnouncement(), deviceReceived: _externalDevices.Submit);
         _configurationShortcut = new("Experience", () => _options.ConfigurationMode, enabled => _tasks.Run(token => SetSharedConfigurationAsync(enabled, token), "Set shared configuration"), FocusRequested,
             () => dispatcher.BeginInvoke(new Action(() => ShutdownRequested?.Invoke())),
             _ => dispatcher.BeginInvoke(new Action(SynchronizeControllerStandby)));

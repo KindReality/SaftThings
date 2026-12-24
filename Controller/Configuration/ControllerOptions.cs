@@ -109,6 +109,8 @@ internal sealed record ControllerOptions : BroadcastOptions
                         continue;
                     }
                     if (command.Transport is not ("udp" or "arduino") || command.Type is not ("command" or "event") || command.Payload.ValueKind != JsonValueKind.Object) throw new ArgumentException($"Invalid command: {playlist.Name}/{item.Name}.");
+                    if (command.Type == "event") ValidateEventPayload(command.Payload);
+                    else if (TextDisplayEvent.IsTextDisplay(command.Payload)) throw new ArgumentException("Display text must use the event message type.");
                     if (VideoFadeCommand.IsFade(Text(command.Payload, "command")))
                     {
                         if (Same(Text(command.Payload, "experience"), "background")) BackgroundFadeCommand.Validate(command.Payload);
@@ -126,7 +128,6 @@ internal sealed record ControllerOptions : BroadcastOptions
                             Controller.Scheduling.PlaylistAudioTarget.Validate(routed);
                         BroadcastEnvelope.Create(this, routed.Type, routed.Device!, routed.Payload);
                     }
-                    if (command.Type == "event") RequireInput(command.Payload);
                 }
             }
         }
@@ -168,7 +169,11 @@ internal sealed record ControllerOptions : BroadcastOptions
             else { ValidateName(trigger.SourceDevice, "SourceDevice", false); ValidateName(trigger.Input, "Input", false); ValidateName(trigger.Event, "Event", false); }
         }
     }
-    public static void RequireInput(JsonElement payload) => ValidateName(Text(payload, "input"), "input", false);
+    internal static void ValidateEventPayload(JsonElement payload)
+    {
+        ValidateName(Text(payload, "input"), "input", false);
+        if (TextDisplayEvent.IsTextDisplay(payload)) TextDisplayEvent.Parse(payload);
+    }
     internal static string? Text(JsonElement body, string name) => body.ValueKind == JsonValueKind.Object && body.EnumerateObject().FirstOrDefault(p => Same(p.Name, name)).Value is { ValueKind: JsonValueKind.String } value ? value.GetString()?.Trim() : null;
     internal static bool Same(string? left, string? right) => string.Equals(left?.Trim(), right?.Trim(), StringComparison.OrdinalIgnoreCase);
     private static void Unique(IEnumerable<string> values, string kind)

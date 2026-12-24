@@ -66,7 +66,8 @@ internal sealed class ControllerHost : IAsyncDisposable
                 try { await UdpBroadcastSender.SendAsync(bytes, options, _shutdown.Token); }
                 finally { await ReceiveUdpAsync(BroadcastEnvelope.Parse(bytes), _shutdown.Token); } // Deduplication suppresses the UDP echo.
             }
-            var description = command.Type == "event" ? ControllerOptions.Text(command.Payload, "event") : ShowEditSession.CommandSummary(command);
+            var description = command.Type == "event" && !TextDisplayEvent.IsTextDisplay(command.Payload)
+                ? ControllerOptions.Text(command.Payload, "event") : ShowEditSession.CommandSummary(command);
             Log.Info(command.Type == "event" ? "ManualEventSent" : "ManualCommandSent", $"Sent {description} → {command.Device}", new { Source = source, command.Device, command.Type, command.Payload }, id);
         }
         catch (Exception ex) { Log.Error("ManualActionFailed", ex, new { command.Device, command.Type }, id); throw; }
@@ -192,9 +193,11 @@ internal sealed class ControllerHost : IAsyncDisposable
         if (message.Type == "event")
         {
             if (message.Event == ControllerDiscovery.ResponseEvent) return;
-            ControllerOptions.RequireInput(message.Body);
+            ControllerOptions.ValidateEventPayload(message.Body);
             if (PlaybackPriorityEvent.TryDescribe(message, out var priorityActivity))
                 Log.Info("PlaybackPriorityRejected", priorityActivity, message.Body, message.RequestId);
+            else if (TextDisplayEvent.IsTextDisplay(message.Body))
+                Log.Info("NetworkEventReceived", $"{message.Source}: {ActivityLog.TextDisplaySummary(message.Body)}", message.Body, message.RequestId);
             else
                 Log.Info("NetworkEventReceived", $"{message.Source}: {message.Event} · {ControllerOptions.Text(message.Body, "input")}", message.Body, message.RequestId);
             Engine.Receive(message);
@@ -226,7 +229,7 @@ internal sealed class ControllerHost : IAsyncDisposable
         var message = BroadcastEnvelope.Parse(bytes);
         if (message.Type != "event" || !ControllerOptions.Same(message.Source, device))
             throw new ArgumentException("Arduino input must be an event whose source matches its registered device name.");
-        ControllerOptions.RequireInput(message.Body);
+        ControllerOptions.ValidateEventPayload(message.Body);
         if (message.IsExpired(DateTimeOffset.UtcNow) || !_received.Accept(message.Source.ToUpperInvariant(), message.RequestId, Options.RequestDeduplicationSeconds)) return;
         Log.Info("ArduinoEventReceived", $"{device}: {message.Event} · {ControllerOptions.Text(message.Body, "input")}", message.Body, message.RequestId);
         if (message.Event == "device.status")

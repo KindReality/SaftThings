@@ -76,6 +76,20 @@ Controller's playlist role selector and Live role list, and Experience's new/edi
 
 Video play commands accept optional `playbackSpeed` from 0.5 to 2.0; omitted/null means 1.0 (normal). For example, `{"experience":"video","value":"Ghosts/Ghost2.mp4","screen":"*","playbackSpeed":0.5,"loop":true}` plays at half speed. A permitted new request for the same playing video changes its speed without seeking or restarting; existing priority and media-binding rules still apply. Requests that omit speed restore 1.0. Each screen has its own decoder rate. Controller's typed Video editor, pinned actions and Live media controls support speed; role targeting preserves it. Estimated video duration is divided by speed, while storyboard delays, minimum/maximum durations and fade durations remain real-time values. Audio-only playback, still images and fade commands do not accept a speed setting. Faster playback can increase decoding load; no frame interpolation or additional rendering pass is added.
 
+## Timed display text
+
+A `text.display` event (`input: "text"`) presents literal, word-wrapped text on Experience. Controller exposes **Display text** in its event composer and storyboard editor, including pinned actions. Use the existing UDP events port and the standard source, request ID and device fields.
+
+```json
+{"type":"event","device":"BETA","input":"text","event":"text.display","value":"Welcome!\nThe show starts shortly.","durationSeconds":10}
+```
+
+`displayName` can name a physical display or configured alias. Omit it for the configured default or use `"*"` for all connected displays on the targeted device. Each phase allows up to 320 characters and eight explicit lines. `durationSeconds` accepts 1–120 seconds and defaults to 10. The complete event must fit the standard 1,200-byte datagram limit.
+
+An optional `followUp` object with its own `value` and `durationSeconds` replaces the first text when its duration ends. Each display owns one timed sequence. Equal or higher priority text replaces it, including the pending follow-up. The card sits over the presentation and passes pointer input through. Entering standby, disconnecting the display or exiting Experience clears its text. Experience acknowledges an accepted or skipped event with `text.displayed`, `commandRequestId`, and `shown`.
+
+Nexus can ask a named Experience for `spotify_trivia_status` through the existing streaming event/snapshot channel. That status uses the local Windows Spotify session and returns the current playing title, artist, display, and opaque `trackKey` when available. A `text.display` event with that `trackKey` is valid only for the still-playing song on that display. Experience checks the identity during both phases and cancels the sequence when the song or display changes. This uses the same text event for Spotify-backed Live and Spotify outside Live.
+
 ## Background sources and fades
 
 YouTube is a full-display background source beneath ordinary video/mat screens. It uses the standard command envelope, priority, scene/playlist context and duplicate suppression. `device` selects Experience; `displayName` selects a physical display/alias, `"*"` selects every connected display, and omission uses the usual default display. It does not accept screen/role/audio-endpoint targeting. Examples (normal source/requestId/envelope fields omitted):

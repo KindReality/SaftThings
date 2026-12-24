@@ -60,14 +60,20 @@ internal sealed class SpotifyApplication : ISpotifyApplication
 
     // Reads the Windows session's current media. Retain paused tracks, preferring
     // a playing session when available. Broker failures propagate to the caller.
-    internal static async Task<SpotifyLocalTrack?> ReadCurrentTrackAsync(CancellationToken token)
+    internal static Task<SpotifyLocalTrack?> ReadCurrentTrackAsync(CancellationToken token) => ReadTrackAsync(true, token);
+
+    internal static Task<SpotifyLocalTrack?> ReadPlayingTrackAsync(CancellationToken token) => ReadTrackAsync(false, token);
+
+    private static async Task<SpotifyLocalTrack?> ReadTrackAsync(bool includePaused, CancellationToken token)
     {
         var manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask(token).ConfigureAwait(false);
         SpotifyLocalTrack? paused = null;
         foreach (var session in manager.GetSessions().Where(IsSpotifySession))
         {
             token.ThrowIfCancellationRequested();
-            if (session.GetPlaybackInfo().PlaybackStatus is not (GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing or GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused))
+            var status = session.GetPlaybackInfo().PlaybackStatus;
+            if (status != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing &&
+                (!includePaused || status != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused))
                 continue;
 
             var media = await session.TryGetMediaPropertiesAsync().AsTask(token).ConfigureAwait(false);
@@ -75,9 +81,9 @@ internal sealed class SpotifyApplication : ISpotifyApplication
             if (title.Length == 0) continue;
 
             var track = new SpotifyLocalTrack(title, NormalizeMediaLabel(media?.Artist));
-            var status = session.GetPlaybackInfo().PlaybackStatus;
+            status = session.GetPlaybackInfo().PlaybackStatus;
             if (status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing) return track;
-            if (status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused) paused ??= track;
+            if (includePaused && status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused) paused ??= track;
         }
         return paused;
     }
@@ -125,6 +131,11 @@ internal sealed class SpotifyApplication : ISpotifyApplication
     }
 
     internal static bool WindowReady(nint window) => IsPlayerWindow(window) && IsWindowVisible(window) && !IsIconic(window);
+    internal string? VisibleDisplay()
+    {
+        var window = FindWindow();
+        return WindowReady(window) ? System.Windows.Forms.Screen.FromHandle(window).DeviceName : null;
+    }
     internal static void MinimizeWindow(nint window)
     {
         if (WindowReady(window)) ShowWindowAsync(window, 6);

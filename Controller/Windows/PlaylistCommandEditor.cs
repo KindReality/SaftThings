@@ -9,6 +9,8 @@ namespace Controller.Windows;
 
 internal sealed class PlaylistCommandEditor : UserControl
 {
+    private const string DisplayTextKind = "Display text";
+    private const string DefaultDisplay = "(Default display)";
     private readonly ComboBox _kind;
     private readonly ShowEditorFields _fields;
     private readonly bool _manual;
@@ -22,8 +24,8 @@ internal sealed class PlaylistCommandEditor : UserControl
     private string _loadedKind;
     private ComboBox? _device, _value, _target;
     private CheckBox? _loop, _mute;
-    private NumericUpDown? _volume, _channel, _fadeDuration, _playbackSpeed;
-    private TextBox? _raw, _event, _input;
+    private NumericUpDown? _volume, _channel, _fadeDuration, _playbackSpeed, _textDuration;
+    private TextBox? _raw, _event, _input, _message;
     private bool _loading;
     internal int ContentHeight => _fields.Height + 8;
     internal PlaylistCommandEditor(PlaylistCommand command, ShowConfiguration show, ControllerOptions options, ExperiencePeer[] peers, string[] media, Action changed, string[]? serialDevices = null, bool manual = false)
@@ -33,8 +35,8 @@ internal sealed class PlaylistCommandEditor : UserControl
         _serialDevices = options.Arduinos.Select(a => a.Name).Concat(serialDevices ?? []).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         Dock = DockStyle.Top; AutoSize = false; Height = 480; BackColor = DarkTheme.Surface;
         _loadedKind = Kind(command);
-        string[] kinds = ["Video", "Audio", "YouTube", "Pause YouTube", "Resume YouTube", "Stop YouTube", "Restart YouTube", "Fade in", "Fade out", "Background fade in", "Background fade out", "Scene command", "Local playlist", "Network playlist", "Event", "Arduino", "Advanced JSON"];
-        _kind = Choice(manual ? _loadedKind == "Event" ? ["Event"] : kinds.Where(k => k != "Event") : kinds, _loadedKind);
+        string[] kinds = ["Video", "Audio", "YouTube", "Pause YouTube", "Resume YouTube", "Stop YouTube", "Restart YouTube", "Fade in", "Fade out", "Background fade in", "Background fade out", "Scene command", "Local playlist", "Network playlist", "Event", DisplayTextKind, "Arduino", "Advanced JSON"];
+        _kind = Choice(manual ? kinds.Where(k => IsEventKind(k) == IsEventKind(_loadedKind)) : kinds, _loadedKind);
         if (manual) { Dock = DockStyle.Fill; Controls.Add(ScrollContainer(_fields, compact: true)); }
         else { var layout = new ShowEditorFields(); layout.Field("Command type", _kind); layout.Wide(_fields); Controls.Add(layout); }
         Render();
@@ -51,8 +53,10 @@ internal sealed class PlaylistCommandEditor : UserControl
             _loadedKind = _kind.Text; Render(); _changed();
         };
     }
+    private static bool IsEventKind(string kind) => kind is "Event" or DisplayTextKind;
     private static string Kind(PlaylistCommand c)
     {
+        if (c.Type == "event" && TextDisplayEvent.IsTextDisplay(c.Payload)) return DisplayTextKind;
         if (ControllerOptions.Same(ControllerOptions.Text(c.Payload, "experience"), "youtube")) return ControllerOptions.Text(c.Payload, "command")?.ToLowerInvariant() switch
         {
             "pause" => "Pause YouTube", "resume" => "Resume YouTube", "stop" => "Stop YouTube", "restart" => "Restart YouTube", null or "play" => "YouTube", _ => "Advanced JSON"
@@ -81,6 +85,8 @@ internal sealed class PlaylistCommandEditor : UserControl
         "Scene command" => new() { Device = _options.EffectiveDeviceName, Payload = JsonSerializer.SerializeToElement(new { command = "scene", value = _show.Scenes.FirstOrDefault()?.Name ?? "" }) },
         "Network playlist" => new() { Device = _options.EffectiveDeviceName, Payload = JsonSerializer.SerializeToElement(new { command = "playlist", value = _show.Playlists.FirstOrDefault(p => p.Type == "storyboard")?.Name ?? "" }) },
         "Event" => new() { Type = "event", Device = "*", Payload = JsonSerializer.SerializeToElement(new { input = "motion", @event = "motion.detected" }) },
+        DisplayTextKind => new() { Type = "event", Device = _options.EffectiveDeviceName, Payload = JsonSerializer.SerializeToElement(new
+            { input = "text", @event = TextDisplayEvent.Name, value = "", durationSeconds = TextDisplayEvent.DefaultDurationSeconds }) },
         "Arduino" => new() { Transport = "arduino", Device = _serialDevices.FirstOrDefault() ?? "", Payload = JsonSerializer.SerializeToElement(new { command = "status" }) },
         _ => Application.ShowEditSession.DefaultCommand()
     };
@@ -91,11 +97,11 @@ internal sealed class PlaylistCommandEditor : UserControl
         if (_manual) _kind.Parent?.Controls.Remove(_kind);
         foreach (Control c in _fields.Controls.Cast<Control>().ToArray()) c.Dispose();
         _fields.Controls.Clear(); _fields.RowStyles.Clear(); _fields.RowCount = 0;
-        _device = _value = _target = null; _loop = _mute = null; _volume = _channel = _fadeDuration = _playbackSpeed = null; _raw = _event = _input = null;
+        _device = _value = _target = null; _loop = _mute = null; _volume = _channel = _fadeDuration = _playbackSpeed = _textDuration = null; _raw = _event = _input = _message = null;
         string T(string name, string fallback = "") => ControllerOptions.Text(_original.Payload, name) ?? fallback;
         JsonNode? Node(string name) => Payload()[name];
         void Field(string label, Control c) { _fields.Field(label, c); Watch(c, () => { if (!_loading) _changed(); }); }
-        if (_manual && _loadedKind != "Event") _fields.Field("Command type", _kind);
+        if (_manual) _fields.Field(IsEventKind(_loadedKind) ? "Event type" : "Command type", _kind);
         if (_loadedKind == "Advanced JSON")
         {
             _raw = TextField(JsonSerializer.Serialize(_original, ControllerOptions.Json), true); _raw.Font = new("Consolas", 9); _raw.Height = 240;
@@ -170,6 +176,22 @@ internal sealed class PlaylistCommandEditor : UserControl
             }
             else if (_loadedKind is "Scene command" or "Network playlist")
             { _value = Choice(_loadedKind == "Scene command" ? _show.Scenes.Select(s => s.Name) : _show.Playlists.Where(p => p.Type == "storyboard").Select(p => p.Name), T("value"), true); Field(_loadedKind == "Scene command" ? "Scene" : "Playlist", _value); }
+            else if (_loadedKind == DisplayTextKind)
+            {
+                var displays = new[] { DefaultDisplay, "*" }.Concat(_peers.SelectMany(p => p.Inventory.Screens
+                    .SelectMany(s => new[] { s.DisplayLabel, s.Display }).Where(d => !string.IsNullOrWhiteSpace(d))));
+                _target = Choice(displays, T("displayName", DefaultDisplay), true);
+                Field("Display", _target);
+                _textDuration = Number(Node("durationSeconds")?.GetValue<decimal>() ?? TextDisplayEvent.DefaultDurationSeconds,
+                    TextDisplayEvent.MaximumDurationSeconds);
+                _textDuration.Minimum = 1;
+                _textDuration.DecimalPlaces = 3;
+                Field("Duration (seconds)", _textDuration);
+                _message = TextField(T("value").ReplaceLineEndings("\r\n"), multiline: true);
+                _message.MaxLength = TextDisplayEvent.MaximumTextLength + 7; // Windows represents each of the seven allowed line breaks with CRLF.
+                _message.Height = _manual ? 58 : 88;
+                Field("Display message", _message);
+            }
             else if (_loadedKind == "Event")
             { _input = TextField(T("input")); _event = TextField(T("event")); Field("Input", _input); Field("Event name", _event); }
             else
@@ -210,6 +232,17 @@ internal sealed class PlaylistCommandEditor : UserControl
             else { if (_channel!.Value > 0) body["channel"] = (int)_channel.Value; else body.Remove("channel"); }
         }
         else if (kind is "Scene command" or "Network playlist") body["value"] = _value!.Text.Trim();
+        else if (kind == DisplayTextKind)
+        {
+            body["input"] = "text";
+            body["event"] = TextDisplayEvent.Name;
+            body["value"] = _message!.Text;
+            body["durationSeconds"] = _textDuration!.Value;
+            var display = _target!.Text.Trim();
+            if (display.Length == 0 || ControllerOptions.Same(display, DefaultDisplay)) body.Remove("displayName");
+            else body["displayName"] = display;
+            body["value"] = TextDisplayEvent.Parse(JsonSerializer.SerializeToElement(body)).Value;
+        }
         else if (kind == "Event") { body["input"] = _input!.Text.Trim(); body["event"] = _event!.Text.Trim(); }
         else body = JsonNode.Parse(_raw!.Text) as JsonObject ?? throw new ArgumentException("Arduino payload must be a JSON object.");
         return _original with { Device = _device!.Text.Trim(), Payload = JsonSerializer.SerializeToElement(body) };
