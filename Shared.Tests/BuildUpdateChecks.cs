@@ -126,17 +126,16 @@ internal static class BuildUpdateChecks
                 if (!File.Exists(marker) || !(await File.ReadAllTextAsync(marker)).Contains(source)) throw new Exception("DLL-only update did not request a restart with the correct source.");
                 await Task.Delay(2500);
                 if (File.ReadAllLines(marker).Length != 1) throw new Exception("Failed restart caused a rapid retry loop.");
-                var manualFailures = new List<string>();
-                monitor.ManualRestartFailed += reason => { lock(manualFailures) manualFailures.Add(reason); };
+                using var manualFailure = new SemaphoreSlim(0);
+                monitor.ManualRestartFailed += _ => manualFailure.Release();
                 monitor.RequestRestart(); // Explicit restart must work without a binary change and during the automatic retry delay.
-                deadline.Restart();
-                while (File.ReadAllLines(marker).Length < 2 && deadline.Elapsed < TimeSpan.FromSeconds(5)) await Task.Delay(50);
+                if (!await manualFailure.WaitAsync(TimeSpan.FromSeconds(5)))
+                    throw new Exception("Manual restart failure did not notify the application.");
                 if(File.ReadAllLines(marker).Length != 2) throw new Exception("Manual restart was skipped because the build was unchanged or retry was cooling down.");
-                await Task.Delay(300);
-                lock(manualFailures) if(manualFailures.Count!=1) throw new Exception("Manual restart failure did not notify the application.");
                 await File.WriteAllTextAsync(dependency,"incomplete-sync");
-                monitor.RequestRestart(); await Task.Delay(1500);
-                lock(manualFailures) if(manualFailures.Count!=2) throw new Exception("Incomplete manual restart was not reported.");
+                monitor.RequestRestart();
+                if (!await manualFailure.WaitAsync(TimeSpan.FromSeconds(5)))
+                    throw new Exception("Incomplete manual restart was not reported.");
                 if(File.ReadAllLines(marker).Length!=3) throw new Exception("Manual restart did not fall back to the complete local package.");
             }
             await File.WriteAllTextAsync(Path.Combine(source, "runtimes/win-x64/native/dependency.dll"), "version-two");
@@ -158,6 +157,14 @@ internal static class BuildUpdateChecks
             }
             Console.WriteLine($"PASS: {application} complete package, partial sync, DLL-only update, settle delay, safe paths, quiet retry, restart cancellation and monitor disposal.");
         }
-        finally { Directory.Delete(directory, true); }
+        finally
+        {
+            // The temporary PowerShell launcher and Windows file monitoring can release handles after exit.
+            for (var attempt = 0; Directory.Exists(directory); attempt++)
+            {
+                try { Directory.Delete(directory, true); }
+                catch (IOException) when (attempt < 15) { await Task.Delay(200); }
+            }
+        }
     }
 }
