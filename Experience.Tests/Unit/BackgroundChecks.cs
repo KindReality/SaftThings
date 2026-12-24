@@ -116,11 +116,13 @@ internal static class BackgroundChecks
         var reports = new List<(string Id, string Event)>();
         var visibility = new List<(string Id, bool Visible)>();
         var suppressions = new List<bool>();
+        TaskCompletionSource? maskGate = null, visibilityGate = null;
+        int maskCalls = 0;
         var options = new ExperienceOptions { TransitionInSeconds = 0, TransitionOutSeconds = 0 };
-        await using var manager = new YouTubeManager(() => options, (_, _) => Task.CompletedTask,
+        await using var manager = new YouTubeManager(() => options, (_, token) => { maskCalls++; return maskGate?.Task.WaitAsync(token) ?? Task.CompletedTask; },
             (_, value, _) => { suppressions.Add(value); return Task.CompletedTask; }, (request, _, value) => reports.Add((request.RequestId!, value)), (_, _, _, _) => { },
             (request, _, _) => { var player = new Player { Value = request.Value }; players.Add(player); return player; },
-            liveVideoVisibility: (request, _, value, _) => { visibility.Add((request.RequestId!, value)); return Task.CompletedTask; });
+            liveVideoVisibility: (request, _, value, token) => { visibility.Add((request.RequestId!, value)); return value && visibilityGate is not null ? visibilityGate.Task.WaitAsync(token) : Task.CompletedTask; });
         ExperienceRequest Request(string id, string request) => new() { Experience = "youtube", Value = id, RequestId = request, Source = "NexusLive", Loop = false, Mute = false };
         manager.Handle(surface, Request("L3Dp4oGkn3k", "live1"));
         await Until(() => players.Count == 1);
@@ -158,13 +160,45 @@ internal static class BackgroundChecks
         Check(players[4].Disposed && !visibility.Any(v => v.Id == "old") && !reports.Any(r => r.Id == "old"),
             "Late failure on a superseded request cannot restore over a newer music video.");
         Check(surface.Fades.All(fade => !fade) && suppressions.Count == 0, "Live never fades to black or stops the parked visualization process.");
-        manager.Handle(surface, Request("L3Dp4oGkn3k", "audio") with { Source = "NexusLiveAudio", Mute = false });
-        await Until(() => players.Last().Value == "L3Dp4oGkn3k" && !players.Last().Muted);
-        players.Last().Playing.TrySetResult();
-        await Until(() => reports.Contains(("audio", "youtube.playing")));
-        Check(!players.Last().Muted, "Exclusive Live video uses its own audio while legacy visuals remain muted.");
-        players.Last().CurrentStatus = "Ended"; manager.Refresh();
+        var audio = Request("L3Dp4oGkn3k", "audio") with { Source = "NexusLiveAudio", Mute = false };
+        maskGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        visibilityGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var beforeAudio = players.Count;
+        manager.Handle(surface, audio);
+        await Until(() => players.Count == beforeAudio + 1);
+        var audioPlayer = players.Last();
+        Check(audioPlayer.Muted && !visibility.Contains(("audio", true)), "Exclusive Live audio starts muted until confirmation.");
+        manager.Handle(surface, audio with { RequestId = "audio-duplicate", Volume = 20 });
+        Check(audioPlayer.Muted && audioPlayer.Volume == 20 && players.Count == beforeAudio + 1,
+            "A duplicate exclusive audio request updates volume while pending without unmuting or restarting playback.");
+        var beforeMask = maskCalls;
+        audioPlayer.Playing.TrySetResult();
+        await Until(() => maskCalls > beforeMask);
+        Check(audioPlayer.Muted && !reports.Contains(("audio", "youtube.playing")), "Exclusive audio remains muted while mask preparation is pending.");
+        maskGate.TrySetResult();
+        await Until(() => visibility.Contains(("audio", true)));
+        manager.Handle(surface, audio with { RequestId = "audio-visibility-duplicate", Volume = 30 });
+        Check(audioPlayer.Muted && audioPlayer.Volume == 30 && audioPlayer.Restarts == 0,
+            "Exclusive audio remains muted throughout its visibility transition, even on a duplicate request.");
+        visibilityGate.TrySetResult();
+        await Until(() => reports.Contains(("audio", "youtube.playing")) && !audioPlayer.Muted);
+        Check(audioPlayer.Volume == 30 && audioPlayer.Restarts == 0 && !audioPlayer.Disposed && players.Count == beforeAudio + 1,
+            "Exclusive Live video unmutes only after confirmation and continues without seeking or restarting.");
+        maskGate = visibilityGate = null;
+        audioPlayer.CurrentStatus = "Ended"; manager.Refresh();
         await Until(() => reports.Contains(("audio", "youtube.stopped")));
+
+        maskGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var beforeFailedMask = players.Count;
+        manager.Handle(surface, audio with { RequestId = "audio-mask-failure", Value = "Ifp_9qTNskA" });
+        await Until(() => players.Count == beforeFailedMask + 1);
+        var failedMaskPlayer = players.Last();
+        failedMaskPlayer.Playing.TrySetResult();
+        maskGate.TrySetException(new InvalidOperationException("Mask not available"));
+        await Until(() => reports.Contains(("audio-mask-failure", "youtube.failed")));
+        Check(failedMaskPlayer.Muted && failedMaskPlayer.Restarts == 0 && failedMaskPlayer.Disposed &&
+            !visibility.Contains(("audio-mask-failure", true)) && !reports.Contains(("audio-mask-failure", "youtube.playing")),
+            "Mask failure disposes the still-muted exclusive player before fallback can begin.");
     }
     private sealed class Surface : IBackgroundSurface
     {

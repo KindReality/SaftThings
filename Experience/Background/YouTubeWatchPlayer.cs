@@ -158,7 +158,8 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
     internal YouTubeWatchPlayer(ExperienceRequest request, YouTubeOptions options, string display)
     {
         var video = YouTubeVideo.Parse(request.Value);
-        _settings = new(request.Loop, false, request.Mute, request.VolumePercent);
+        var exclusiveAudio = request.Source == "NexusLiveAudio";
+        _settings = new(request.Loop, false, request.Mute || exclusiveAudio, request.VolumePercent);
         var root = string.IsNullOrWhiteSpace(options.BrowserProfileDirectory)
             ? Path.Combine(ApplicationPaths.DataRoot(), "YouTube", "BrowserProfiles")
             : Path.GetFullPath(Environment.ExpandEnvironmentVariables(options.BrowserProfileDirectory));
@@ -166,13 +167,15 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
         var profile = Path.Combine(root, name + "-watch");
         string[] arguments = ["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
             "--disable-renderer-backgrounding", "--disable-background-timer-throttling"];
-        if (request.Mute) arguments = [.. arguments, "--mute-audio"];
+        // Exclusive audio is muted during startup in the owned page. The
+        // permanent browser switch is suitable only for legacy muted visuals.
+        if (!exclusiveAudio && request.Mute) arguments = [.. arguments, "--mute-audio"];
         _browser = new(options.ExecutablePath, profile, "about:blank", BackgroundBrowserControl.RemoveStalePort,
             arguments, startParked: true);
         // The manager also has its own readiness timeout. Complete our diagnostic
         // first, leaving time for the manager to report the classified failure.
         var readySeconds = Math.Max(0.25, Math.Min(30, options.ReadyTimeoutSeconds) - 1);
-        _worker = Task.Run(() => MonitorAsync(profile, video.Id, readySeconds, _stop.Token));
+        _worker = Task.Run(() => MonitorAsync(profile, video.Id, exclusiveAudio, readySeconds, _stop.Token));
     }
 
     public Task WaitPlayingAsync(CancellationToken cancellation) => _playing.Task.WaitAsync(cancellation);
@@ -210,7 +213,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
         }
     }
 
-    private async Task MonitorAsync(string profile, string videoId, double readySeconds, CancellationToken token)
+    private async Task MonitorAsync(string profile, string videoId, bool exclusiveAudio, double readySeconds, CancellationToken token)
     {
         var watch = Stopwatch.StartNew();
         var deadline = DateTimeOffset.UtcNow.AddSeconds(readySeconds);
@@ -233,9 +236,14 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
             using var control = await BackgroundBrowserControl.ConnectAsync(profile, _browser, deadline, startupToken);
             try { await control.ExecuteAsync("Emulation.setFocusEmulationEnabled", new { enabled = true }, startupToken); }
             catch (InvalidOperationException) { } // Some browser versions do not implement focus emulation.
+            // Install the mute guard before navigation, including media created
+            // by the page before our first playback poll. Controlled play below
+            // starts the exclusive video only after its muted state is applied.
+            if (exclusiveAudio)
+                await control.ExecuteAsync("Page.addScriptToEvaluateOnNewDocument", new { source = StartupMuteScript(videoId) }, startupToken);
             phase = "navigation";
             using (var navigation = await control.CallAsync("Page.navigate",
-                new { url = "https://www.youtube.com/watch?v=" + videoId + "&autoplay=1" }, startupToken))
+                new { url = "https://www.youtube.com/watch?v=" + videoId + (exclusiveAudio ? "&autoplay=0" : "&autoplay=1") }, startupToken))
                 if (navigation.RootElement.TryGetProperty("errorText", out _))
                     throw new YouTubeWatchException("The YouTube watch page could not be opened.");
             phase = "playback";
@@ -306,6 +314,29 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
         }
     }
 
+    private static string StartupMuteScript(string videoId) => $$"""
+        (()=>{
+            if(location.origin!=='https://www.youtube.com'||location.pathname!=='/watch'||
+                new URLSearchParams(location.search).get('v')!=={{JsonSerializer.Serialize(videoId)}})return;
+            globalThis.__saftWatchMutePending=true;
+            const silence=media=>{
+                if(!globalThis.__saftWatchMutePending||!(media instanceof HTMLMediaElement))return;
+                if(!media.muted)media.muted=true;
+                if(media.volume!==0)media.volume=0;
+            };
+            for(const event of ['loadstart','loadedmetadata','play','playing','volumechange'])
+                document.addEventListener(event,e=>silence(e.target),true);
+            const observer=new MutationObserver(records=>{
+                if(!globalThis.__saftWatchMutePending){observer.disconnect();return;}
+                for(const record of records)for(const node of record.addedNodes){
+                    silence(node);
+                    if(node instanceof Element)node.querySelectorAll('audio,video').forEach(silence);
+                }
+            });
+            observer.observe(document,{childList:true,subtree:true});
+        })()
+        """;
+
     private static string WatchExpression(string videoId, bool paused, bool loop, bool restart, bool mute, double volume) => $$"""
         (()=>{
             const sample={target:false,player:false,video:false,advertisement:false,error:false,fullscreen:false,
@@ -333,11 +364,13 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
             if(!video)return sample;
             sample.video=true;
             sample.advertisement=player.classList.contains('ad-showing')||player.classList.contains('ad-interrupting');
-            video.muted={{(mute ? "true" : "false")}};video.volume={{JsonSerializer.Serialize(mute ? 0 : Math.Clamp(volume / 100, 0, 1))}};video.loop={{(loop ? "true" : "false")}};
+            sample.fullscreen=document.fullscreenElement===player||player.contains(document.fullscreenElement);
+            const silence={{(mute ? "true" : "false")}}||sample.advertisement||!sample.fullscreen;
+            globalThis.__saftWatchMutePending=silence;
+            video.muted=silence;video.volume=silence?0:{{JsonSerializer.Serialize(Math.Clamp(volume / 100, 0, 1))}};video.loop={{(loop ? "true" : "false")}};
             if({{(restart ? "true" : "false")}}&&!sample.advertisement&&video.readyState>0){video.currentTime=0;sample.restarted=true;}
             if({{(paused ? "true" : "false")}}){if(!video.paused)video.pause();}
             else if(video.paused&&!video.ended){video.play().catch(()=>{});}
-            sample.fullscreen=document.fullscreenElement===player||player.contains(document.fullscreenElement);
             sample.mediaReady=video.readyState>=2&&video.videoWidth>0&&video.videoHeight>0;
             const failure=globalThis.__saftWatchFullscreenFailure;
             if(['NotAllowedError','TypeError','SecurityError','AbortError','other'].includes(failure))sample.fullscreenFailure=failure;

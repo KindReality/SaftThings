@@ -100,12 +100,12 @@ internal static class SpotifyChecks
             Check(await client.LiveNativeQueueCountAsync(default) == 2, "Only upcoming Spotify entries count toward a native-queue warning.");
             handler.Replies.Enqueue(_ => Json(Catalog(unrelated, "GBABC9700002")));
             handler.Replies.Enqueue(_ => Json("{\"queue\":[]}"));
-            handler.Replies.Enqueue(_ => Json(Player(original, isrc).Replace("\"progress_ms\":17000", "\"progress_ms\":248000")
+            handler.Replies.Enqueue(_ => Json(Player(original, isrc)
                 .Replace("\"name\":\"Your Woman\"", "\"name\":\"Your Woman\",\"duration_ms\":259893")));
             handler.Replies.Enqueue(request =>
             {
                 Check(request.Method == HttpMethod.Post && request.RequestUri!.PathAndQuery.Contains("/v1/me/player/queue?uri=") &&
-                    request.RequestUri.PathAndQuery.EndsWith("&device_id=beta"), "Commit a single upcoming recording explicitly to Beta.");
+                    request.RequestUri.PathAndQuery.EndsWith("&device_id=beta"), "Commit a single upcoming recording explicitly to Beta early in the current song.");
                 return new(HttpStatusCode.NoContent);
             });
             handler.Replies.Enqueue(_ => Json("{\"queue\":[" + Catalog(unrelated, "GBABC9700002") + "]}"));
@@ -113,9 +113,11 @@ internal static class SpotifyChecks
             Check(native.Count == 1 && native.FirstTrackId == unrelated, "Verify the committed next recording through Spotify's queue.");
             handler.Replies.Enqueue(_ => Json("""{"devices":[{"id":"beta","name":"BETA","type":"Computer","is_active":true,"is_restricted":false}]}"""));
             handler.Replies.Enqueue(_ => Json(Player(unrelated, "GBABC9700002", playing: false)));
+            handler.Replies.Enqueue(_ => Json(Player(unrelated, "GBABC9700002", playing: false)));
+            var submitted = false;
             handler.Replies.Enqueue(request =>
             {
-                Check(request.Method == HttpMethod.Put && request.RequestUri!.PathAndQuery == "/v1/me/player/play?device_id=beta",
+                Check(submitted && request.Method == HttpMethod.Put && request.RequestUri!.PathAndQuery == "/v1/me/player/play?device_id=beta",
                     "Live sends one play request to its verified Beta device.");
                 return new(HttpStatusCode.NoContent);
             });
@@ -125,9 +127,16 @@ internal static class SpotifyChecks
                 Check(request.RequestUri!.PathAndQuery == "/v1/tracks/" + actual, "Missing playback ISRC is verified from the actual Spotify catalog ID.");
                 return Json(Catalog(actual, isrc));
             });
-            var confirmed = await client.PlayLiveTrackAsync(selected, "BETA", default);
+            var confirmed = await client.PlayLiveTrackAsync(selected, "BETA", default, beforeSubmission: () => submitted = true);
             Check(SpotifyPlayback.TrackId(confirmed.ItemId) == actual && confirmed.Isrc == isrc && confirmed.PositionSeconds == 17,
                 "Relinked playback is confirmed on the first successful readback without replaying the recording.");
+            handler.Replies.Enqueue(_ => Json("""{"devices":[{"id":"beta","name":"BETA","type":"Computer","is_active":true,"is_restricted":false}]}"""));
+            handler.Replies.Enqueue(_ => Json(Player(unrelated, "GBABC9700002", playing: false)));
+            handler.Replies.Enqueue(_ => Json(Player(actual, isrc)));
+            submitted = false;
+            confirmed = await client.PlayLiveTrackAsync(selected, "BETA", default, beforeSubmission: () => submitted = true);
+            Check(!submitted && SpotifyPlayback.TrackId(confirmed.ItemId) == actual,
+                "A recording that begins during Live preflight is adopted without another play request.");
             handler.Replies.Enqueue(_ => Json(Player(actual, null)));
             handler.Replies.Enqueue(request =>
             {

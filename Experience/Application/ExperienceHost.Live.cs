@@ -16,6 +16,7 @@ internal sealed partial class ExperienceHost
     private string? _liveVideoAttempt, _liveVideoFailure;
     private string? _liveConfirmedTrackId, _liveQueuedForItemId, _liveQueuedTrackId;
     private bool _liveVideoVisible, _liveSpotifyWindowFallback, _liveVideoAudio;
+    private bool _liveStartPossiblySubmitted;
     private LiveTrack? _liveTrack;
     private string _livePhase = "idle";
     private double? _livePosition;
@@ -119,7 +120,7 @@ internal sealed partial class ExperienceHost
                                 var next = await spotify.LiveTrackAsync(parts[1], token);
                                 if (parts[0] == _liveItemId)
                                     await spotify.AdvanceLiveNextAsync(next, LivePlaybackHost, token, _liveTrack, _liveConfirmedTrackId);
-                                else if (_liveItemId is null || _livePhase == "ended")
+                                else if (_liveItemId is null || _livePhase is "ended" or "abandoned")
                                     await spotify.AdvanceLiveNextAsync(next, LivePlaybackHost, token);
                                 else throw new InvalidOperationException("The Live song changed before advance.");
                             }
@@ -163,13 +164,13 @@ internal sealed partial class ExperienceHost
             await ReadLiveSpotifyStateAsync(spotify, token);
             if (_livePhase != "waiting") return;
         }
-        if (_liveItemId != null && _liveItemId != parts[0] && _livePhase != "ended")
+        if (_liveItemId != null && _liveItemId != parts[0] && _livePhase is not ("ended" or "abandoned"))
         {
             await ReadLiveSpotifyStateAsync(spotify, token);
             // A recovered single-track session may report a stopped recording
             // at position zero. A new queue item can proceed only after another
             // provider read confirms there is no actively playing song.
-            if (_livePhase != "ended" && !(_livePhase == "paused" && _livePosition is <= 1)) return;
+            if (_livePhase is not ("ended" or "abandoned") && !(_livePhase == "paused" && _livePosition is <= 1)) return;
         }
         var track = await spotify.LiveTrackAsync(parts[1], token);
         if (await RecoverLiveSpotifyAsync(parts[0], track, false, spotify, token)) return;
@@ -183,6 +184,7 @@ internal sealed partial class ExperienceHost
         _liveDeviceId = _liveConfirmedTrackId = null;
         _livePosition = _liveDuration = null;
         _liveExpectedEnd = _liveMissingSince = null;
+        _liveStartPossiblySubmitted = false;
         if (playback.Playing)
         {
             _livePhase = "unconfirmed";
@@ -198,7 +200,7 @@ internal sealed partial class ExperienceHost
         if (parts.Length != 2 || !Guid.TryParseExact(parts[0], "N", out _))
             throw new ArgumentException("Invalid Live recovery request.");
         if (_liveItemId == parts[0]) return;
-        if (_liveItemId is not null && _livePhase != "ended") return;
+        if (_liveItemId is not null && _livePhase is not ("ended" or "abandoned")) return;
         var track = await spotify.LiveTrackAsync(parts[1], token);
         if (await RecoverLiveSpotifyAsync(parts[0], track, true, spotify, token)) return;
         _liveItemId = parts[0];
@@ -207,6 +209,9 @@ internal sealed partial class ExperienceHost
         _liveDeviceId = _liveConfirmedTrackId = null;
         _livePosition = _liveDuration = null;
         _liveExpectedEnd = _liveMissingSince = null;
+        // A persisted Live item may already have reached Spotify before this
+        // process restarted. Recover by observation only.
+        _liveStartPossiblySubmitted = true;
         _livePhase = "unconfirmed";
     }
 
@@ -236,6 +241,7 @@ internal sealed partial class ExperienceHost
 
     private void ObserveLivePlayback(LiveTrack track, SpotifyPlayback playback)
     {
+        _liveStartPossiblySubmitted = true;
         var completed = !playback.Playing && _liveExpectedEnd is { } end &&
             DateTimeOffset.UtcNow >= end && playback.PositionSeconds is <= 1;
         _liveDeviceId = playback.DeviceId;
@@ -297,7 +303,12 @@ internal sealed partial class ExperienceHost
     {
         try
         {
-            var confirmed = await spotify.PlayLiveTrackAsync(track, LivePlaybackHost, token, position);
+            var confirmed = await spotify.PlayLiveTrackAsync(track, LivePlaybackHost, token, position,
+                beforeSubmission: () =>
+                {
+                    _liveStartPossiblySubmitted = true;
+                    PhotoBooth.Diagnostics.Telemetry.Info("LiveStartSubmitted", new { ItemId = _liveItemId, TrackId = track.Id, Host = LivePlaybackHost });
+                });
             ObserveLivePlayback(track, confirmed);
         }
         catch
@@ -339,15 +350,15 @@ internal sealed partial class ExperienceHost
                 actualLinkedFromId = recovered.LinkedFromId;
                 actualIsrc = recovered.Isrc;
             }
-            if (correctDevice && correctTrack)
+            if (correctDevice && correctTrack && (playback!.Playing || _liveConfirmedTrackId is not null || playback.PositionSeconds > 1))
             {
                 ObserveLivePlayback(track, playback!);
             }
             else if (_liveConfirmedTrackId is null && _liveDeviceId is null)
             {
-                // A submission may never have reached Spotify (for example, Beta was offline).
                 // Require sustained, authoritative idle observations and exactly one available
-                // Beta destination before permitting a retry of an unconfirmed start.
+                // Beta destination. A preflight failure is retryable. If playback may have
+                // been submitted, abandon the uncertain item instead of playing it twice.
                 _livePhase = "unconfirmed";
                 if (playback is not null && !playback.Playing)
                 {
@@ -359,7 +370,12 @@ internal sealed partial class ExperienceHost
                     {
                         var now = DateTimeOffset.UtcNow;
                         _liveMissingSince ??= now;
-                        if (now - _liveMissingSince >= TimeSpan.FromSeconds(5)) _livePhase = "waiting";
+                        if (now - _liveMissingSince >= TimeSpan.FromSeconds(_liveStartPossiblySubmitted ? 12 : 5))
+                        {
+                            _livePhase = _liveStartPossiblySubmitted ? "abandoned" : "waiting";
+                            if (_livePhase == "abandoned")
+                                PhotoBooth.Diagnostics.Telemetry.Warning("LiveStartAbandoned", new { ItemId = _liveItemId, TrackId = track.Id, Reason = "A prior start could not be confirmed and Beta is idle." });
+                        }
                     }
                     else _liveMissingSince = null;
                 }
@@ -404,6 +420,7 @@ internal sealed partial class ExperienceHost
         _liveItemId = _liveProvider = _liveDeviceId = null;
         _liveConfirmedTrackId = null;
         _liveTrack = null;
+        _liveStartPossiblySubmitted = false;
         _livePhase = "idle";
         _livePosition = null;
         _liveDuration = null;

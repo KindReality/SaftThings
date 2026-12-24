@@ -41,6 +41,9 @@ internal sealed class YouTubeManager(
     private readonly AsyncTaskScope _tasks = new("YouTube backgrounds");
     private bool _stopping, _standby;
     private static bool IsLive(ExperienceRequest request) => request.Source is "NexusLive" or "NexusLiveAudio";
+    private static bool IsLiveAudio(ExperienceRequest request) => request.Source == "NexusLiveAudio";
+    private static void ApplyPlayerSettings(Slot slot, ExperienceRequest request) =>
+        slot.Player?.Update(request.Loop, request.Mute || IsLive(request) && !slot.Ready, request.VolumePercent);
     internal void Handle(IBackgroundSurface surface, ExperienceRequest request)
     {
         if (_stopping) return;
@@ -85,12 +88,13 @@ internal sealed class YouTubeManager(
             return;
         }
         if (!request.IsStop && slot.Request is { IsStop: false } current && IsLive(current) == IsLive(request) &&
+            IsLiveAudio(current) == IsLiveAudio(request) &&
             YouTubeVideo.Parse(current.Value).Id == YouTubeVideo.Parse(request.Value).Id)
         {
             var loop = current.Loop || request.Loop;
             slot.Request = current with { Loop = loop, Mute = request.Mute, Volume = request.Volume };
             slot.LastPlay = slot.Request;
-            slot.Player?.Update(loop, request.Mute, request.VolumePercent);
+            ApplyPlayerSettings(slot, slot.Request);
             if (request.EffectivePriority > slot.Priority) slot.Priority = request.EffectivePriority;
             Telemetry.Info("YouTubePlaybackAlreadyRequested", new { surface.DisplayName, request.Value, Loop = loop, PlaybackContinues = true }, request.RequestId);
             return;
@@ -149,7 +153,7 @@ internal sealed class YouTubeManager(
             slot.Player = createPlayer is not null ? createPlayer(request, settings.YouTube, slot.Surface.DisplayName) :
                 live ? new YouTubeWatchPlayer(request, settings.YouTube, slot.Surface.DisplayName) :
                 new YouTubePlayer(request, settings.YouTube, slot.Surface.DisplayName);
-            slot.Player.Update(slot.Request!.Loop, slot.Request.Mute, slot.Request.VolumePercent);
+            ApplyPlayerSettings(slot, slot.Request!);
             slot.Player.SetPaused(slot.Paused);
             slot.Player.SetStandby(_standby || !live && !slot.Surface.Available);
             // The watch player remembers the display bounds here but keeps its
@@ -172,6 +176,9 @@ internal sealed class YouTubeManager(
             token.ThrowIfCancellationRequested();
             slot.Ready = true;
             report(request, slot.Surface.DisplayName, "youtube.playing");
+            // Exclusive audio is permitted only after readiness and the visibility
+            // transition have both succeeded. Updating mute never seeks or restarts.
+            if (live) ApplyPlayerSettings(slot, slot.Request!);
             Telemetry.Info("YouTubePlaybackConfirmed", new { slot.Surface.DisplayName, request.Value, request.Loop, request.Mute, request.Volume, BrowserStatus = slot.Player.Status }, request.RequestId);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

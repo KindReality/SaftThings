@@ -84,6 +84,8 @@ internal sealed partial class SpotifyPlaybackClient
         string nextId, string host, CancellationToken token, string? confirmedDeviceId = null)
     {
         var next = await LiveTrackAsync(nextId, token);
+        if (current.Matches(new SpotifyPlayback { ItemId = next.Id, LinkedFromId = next.LinkedFromId, Isrc = next.Isrc }, confirmedTrackId))
+            throw new InvalidOperationException("The current recording is already playing.");
         var queue = await ReadLiveNativeQueueAsync(token);
         if (queue.ContainsOnly(next)) return queue;
         if (queue.Count != 0) throw new InvalidOperationException("Spotify already has upcoming tracks outside Live.");
@@ -93,8 +95,8 @@ internal sealed partial class SpotifyPlaybackClient
             !string.Equals(player.DeviceType, "Computer", StringComparison.OrdinalIgnoreCase) ||
             (confirmedDeviceId is not null && player.DeviceId != confirmedDeviceId) ||
             !current.Matches(player, confirmedTrackId) || player.PositionSeconds is not { } position ||
-            player.DurationSeconds is not { } duration || duration - position is < 5 or > 22)
-            throw new InvalidOperationException("The current Beta song is outside the safe queue commitment window.");
+            player.DurationSeconds is not { } duration || duration - position < 5)
+            throw new InvalidOperationException("The current Beta song or its remaining time could not be verified for queue commitment.");
         var session = await ConnectedAsync(token);
         // Submit one entry only. A lost response is resolved by observation; the caller persists its intent first.
         using var response = await SendSpotifyAsync(session, HttpMethod.Post,
@@ -157,7 +159,8 @@ internal sealed partial class SpotifyPlaybackClient
         throw new InvalidOperationException("Could not find a playable song in the fallback playlist.");
     }
 
-    internal async Task<SpotifyPlayback> PlayLiveTrackAsync(LiveTrack track, string host, CancellationToken token, double positionSeconds = 0)
+    internal async Task<SpotifyPlayback> PlayLiveTrackAsync(LiveTrack track, string host, CancellationToken token,
+        double positionSeconds = 0, Action? beforeSubmission = null)
     {
         var id = track.Id;
         if (!IsSpotifyId(id)) throw new ArgumentException("Invalid Spotify track ID.");
@@ -180,6 +183,23 @@ internal sealed partial class SpotifyPlaybackClient
             using var shuffle = await SendSpotifyAsync(session, HttpMethod.Put, "/me/player/shuffle?state=false&device_id=" + device, null, token);
             RequireSuccess(shuffle);
         }
+        // Repeat/shuffle and device activation may take time. A natural transition
+        // to the requested track during preflight must never be restarted.
+        var latest = await ReadAsync(token);
+        if (latest is null || latest.DeviceId != player.DeviceId || !latest.DeviceActive || latest.DeviceRestricted ||
+            !string.Equals(latest.DeviceName, host, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(latest.DeviceType, "Computer", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Spotify playback could not be verified immediately before starting.");
+        if (latest.Playing)
+        {
+            if (await VerifyLiveRecordingAsync(track, latest, token, acceptRemaster: true) is { } alreadyPlaying)
+                return alreadyPlaying;
+            throw new InvalidOperationException("Spotify began playing another song; waiting for it to finish.");
+        }
+        token.ThrowIfCancellationRequested();
+        // Mark the submission boundary before the only play request. A timeout
+        // after this point is ambiguous and cannot authorize a second start.
+        beforeSubmission?.Invoke();
         using (var response = await SendSpotifyAsync(session, HttpMethod.Put, "/me/player/play?device_id=" + device,
             JsonSerializer.Serialize(new { uris = new[] { "spotify:track:" + id }, position_ms = (int)Math.Round(Math.Clamp(positionSeconds, 0, 86400) * 1000) }), token)) RequireSuccess(response);
         string? checkedTrack = null;
