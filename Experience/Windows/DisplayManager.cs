@@ -59,17 +59,51 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
     private ExperienceOptions _options = new();
     private ScreenMediaCatalog _mediaCatalog = ScreenMediaCatalog.Empty;
     private bool _disposed;
-    private bool _standby;
-    internal void SetStandby(bool standby)
+    private bool _standby, _minimizedTogether;
+    private Forms.NotifyIcon? _restoreIcon;
+    private System.Drawing.Icon? _restoreIconImage;
+    internal bool RestoreTrayVisible => _restoreIcon?.Visible == true;
+    internal void SetStandby(bool standby, bool minimizedTogether = false)
     {
-        if (_standby == standby) return;
+        standby |= minimizedTogether;
+        if (_standby == standby && _minimizedTogether == minimizedTogether) return;
+        var standbyChanged = _standby != standby;
         _standby = standby;
-        _homeAssistant.SetStandby(standby);
-        _captures.SetStandby(standby);
-        _visualizations.SetStandby(standby);
-        foreach (var window in _windows.Values) window.SetStandby(standby);
+        _minimizedTogether = minimizedTogether;
+        if (!minimizedTogether) RemoveRestoreIcon();
+        if (standbyChanged)
+        {
+            _homeAssistant.SetStandby(standby);
+            _captures.SetStandby(standby);
+            _visualizations.SetStandby(standby);
+            foreach (var window in _windows.Values) window.SetStandby(standby);
+        }
+        if (minimizedTogether && _restoreIcon is null)
+        {
+            using var stream = typeof(DisplayManager).Assembly.GetManifestResourceStream("Experience.Assets.Application.ico")
+                ?? throw new InvalidOperationException("The Experience icon is missing.");
+            _restoreIconImage = new System.Drawing.Icon(stream);
+            _restoreIcon = new Forms.NotifyIcon { Icon = _restoreIconImage, Text = "SaftThings Experience" };
+            _restoreIcon.MouseClick += (_, args) => { if (args.Button == Forms.MouseButtons.Left) RestoreFromTray(); };
+            _restoreIcon.Visible = true;
+        }
         if (!standby) _visualizations.Refresh(_options, _windows.Values);
         UpdateLeds();
+    }
+    internal void RestoreFromTray()
+    {
+        if (_minimizedTogether && RestoreTrayVisible) RestoreTogetherRequested?.Invoke();
+    }
+    private void RemoveRestoreIcon()
+    {
+        if (_restoreIcon is not null)
+        {
+            _restoreIcon.Visible = false;
+            _restoreIcon.Dispose();
+            _restoreIcon = null;
+        }
+        _restoreIconImage?.Dispose();
+        _restoreIconImage = null;
     }
     private string? _displayInventory, _aliasInventory, _defaultDisplayFailure;
     private ConfigurationSubmenu _submenu;
@@ -81,6 +115,7 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
     }
     public IEnumerable<MainWindow> Windows => _windows.Values;
     public event Action? CloseRequested;
+    internal event Action? RestoreTogetherRequested;
     public event Action<bool>? TextEditingChanged;
     public event Action<ScreenSurface, string, string>? RenameRequested;
     public Func<ScreenSurface, ScreenOptions, string, Task<bool>>? SelectMediaRequested { get; set; }
@@ -225,6 +260,7 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
             return;
         _disposed = true;
         _timer.Stop();
+        RemoveRestoreIcon();
         SystemEvents.DisplaySettingsChanged -= DisplaySettingsChanged;
         await _leds.DisposeAsync();
         await _homeAssistant.DisposeAsync();

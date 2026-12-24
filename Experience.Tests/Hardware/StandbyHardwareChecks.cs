@@ -10,7 +10,7 @@ using Forms = System.Windows.Forms;
 
 internal static class StandbyHardwareChecks
 {
-    internal static async Task Run(bool visualization = false)
+    internal static async Task Run(bool visualization = false, bool pairedMinimizeOnly = false)
     {
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var previous = Environment.GetEnvironmentVariable(LocalTestNetwork.Variable);
@@ -35,9 +35,13 @@ internal static class StandbyHardwareChecks
                         File.WriteAllBytes(standalone, System.Text.Encoding.Latin1.GetBytes(original.Replace("G-Force.AutoLaunchToolbar = 1", "G-Force.AutoLaunchToolbar = 0")));
                     }
                     Forms.Form? controllerWorkspace = null;
-                    using var controller = new ConfigurationShortcut("Controller", () => false, _ => { }, () => { controllerWorkspace?.Activate(); controllerWorkspace?.Focus(); });
-                    controller.SetStandby(true);
-                    File.Copy(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../.tools/priority-fixture.mp4")), Path.Combine(root, "Sample.mp4"));
+                    Action? restoreTogether = null;
+                    using var controller = new ConfigurationShortcut("Controller", () => false, _ => { }, () => { controllerWorkspace?.Activate(); controllerWorkspace?.Focus(); }, restoreTogether: () => restoreTogether?.Invoke());
+                    int restoreRequests = 0;
+                    restoreTogether = () => { restoreRequests++; controller.SetStandby(false); };
+                    controller.SetStandby(true, minimizedTogether: true);
+                    if (!pairedMinimizeOnly)
+                        File.Copy(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../.tools/priority-fixture.mp4")), Path.Combine(root, "Sample.mp4"));
                     var display = Forms.Screen.PrimaryScreen!.DeviceName;
                     var options = new ExperienceOptions { DeveloperMode = !visualization, ConfigurationMode = true, DeviceName = "standby-client", LocalController = new() { Enabled = false }, VideoDirectory = root,
                         UdpCommandsPort = FreeUdp(), UdpEventsPort = FreeUdp(), InventoryPort = FreeTcp(), TransitionInSeconds = .05, TransitionOutSeconds = .1,
@@ -47,9 +51,24 @@ internal static class StandbyHardwareChecks
                     await using (var host = new ExperienceHost(dispatcher, path))
                     {
                         host.Start();
-                        Check(host.InStandby && host.DisplayWindows.All(w => !w.Visible), "Experience starting after Controller minimizes inherits standby before showing a display");
+                        host.FocusExperience();
+                        bool PairedMinimized() => host.InStandby && host.DisplayWindows.All(w => !w.Visible) && host.RestoreTrayVisible;
+                        Check(PairedMinimized(), "Experience starting during paired minimize retains a notification-area restore icon");
+                        await Task.Delay(150);
+                        Check(restoreRequests == 0, "Programmatic startup focus does not restore a minimized pair");
+                        controller.SetStandby(true); await Until(() => !host.RestoreTrayVisible && host.DisplayWindows.All(w => !w.Visible));
+                        Check(host.InStandby, "Explicit pause remains hidden after paired minimize ends");
+                        controller.SetStandby(false);
+                        await Until(() => !host.InStandby && host.DisplayWindows.All(w => w.Visible && w.WindowState == Forms.FormWindowState.Normal));
+                        controller.SetStandby(true, minimizedTogether: true);
+                        await Until(PairedMinimized);
+                        await Task.Delay(1200);
+                        Check(restoreRequests == 0 && PairedMinimized(), "Paired minimize retains the notification-area restore icon across display polling");
+                        host.RestoreFromTray(); // Same action as clicking the Experience notification-area icon.
+                        await Until(() => restoreRequests > 0 && !host.InStandby && !host.RestoreTrayVisible && host.DisplayWindows.All(w => w.Visible && w.WindowState == Forms.FormWindowState.Normal));
+                        Check(true, "Restoring the Experience notification-area icon requests paired restore and restores all display windows");
+                        if (pairedMinimizeOnly) { done.TrySetResult(); return; }
                         var renderer = host.DisplayWindows.Single(w => w.DisplayName == display).Renderer!;
-                        controller.SetStandby(false); await Until(() => !host.InStandby);
                         var visualId = 0;
                         if (visualization)
                         {

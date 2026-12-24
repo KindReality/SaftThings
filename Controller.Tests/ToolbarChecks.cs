@@ -19,7 +19,7 @@ internal static class ToolbarChecks
         Check(restarts == 1 && shutdowns == 0, "Power icon performs one restart and never shuts down");
         power.MenuButton.PerformClick();
         Check(power.Menu.Visible && power.Menu.Items.Cast<ToolStripItem>().Select(i => i.Text).SequenceEqual(["Minimize to tray", "Pause Both", "Restart", "Shutdown"]), "Power menu separates minimizing from standby");
-        power.MinimizeItem.PerformClick(); Check(minimizes == 1 && pauses == 0 && restarts == 1 && shutdowns == 0, "Minimize only hides Controller");
+        power.MinimizeItem.PerformClick(); Check(minimizes == 1 && pauses == 0 && restarts == 1 && shutdowns == 0, "Minimize invokes the coordinated minimize action once");
         power.PauseItem.PerformClick(); power.Paused = true;
         Check(pauses == 1 && power.PauseItem.Text == "Resume Both", "The same menu item resumes a deliberate pause");
         power.Menu.Close(); power.RestartItem.PerformClick(); power.ShutdownItem.PerformClick();

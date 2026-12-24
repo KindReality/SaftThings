@@ -467,11 +467,11 @@ internal static class Program
                 var power = controls.OfType<PowerToolbarButton>().Single();
                 Check(power.MenuButton.Enabled && power.ShutdownItem.Enabled && power.Menu.Items.Cast<ToolStripItem>().Select(i => i.Text).SequenceEqual(["Minimize to tray", "Pause Both", "Restart", "Shutdown"]), "Power menu exposes the independent window and playback actions");
                 power.MinimizeItem.PerformClick();
-                Check(!window.Visible && !window.IsDisposed, "Minimize hides Controller and keeps it running");
+                Check(!window.Visible && !window.IsDisposed && PhotoBooth.Windows.ConfigurationShortcut.ControllerMinimizedTogether, "Minimize hides Controller and requests coordinated presentation standby");
                 await Task.Delay(1250);
                 Check(!window.Visible, "Display polling leaves Controller hidden");
                 window.RestoreFromTray();
-                Check(window.Visible && window.Bounds == Screen.PrimaryScreen!.Bounds && window.WindowState == FormWindowState.Normal, "Tray restore shows Controller on the primary display");
+                Check(window.Visible && window.Bounds == Screen.PrimaryScreen!.Bounds && window.WindowState == FormWindowState.Normal && !PhotoBooth.Windows.ConfigurationShortcut.ControllerMinimizedTogether, "Tray restore releases coordinated minimize and shows Controller on the primary display");
                 Check(window.FormBorderStyle == FormBorderStyle.None && window.Opacity == 1 && window.Bounds == Screen.PrimaryScreen!.Bounds, "Controller starts as a borderless full-screen workspace");
                 if (Screen.AllScreens.FirstOrDefault(display => !display.Primary) is { } secondary)
                 {

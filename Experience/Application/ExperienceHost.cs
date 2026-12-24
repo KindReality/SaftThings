@@ -36,20 +36,44 @@ internal sealed partial class ExperienceHost : IAsyncDisposable
     private readonly DispatcherTimer _audioPoll = new() { Interval = TimeSpan.FromSeconds(1) };
     private bool _polling, _disposed, _togglingBackground, _togglingTransparency, _restartRequested;
     private volatile bool _standby;
+    private bool _minimizedTogether;
+    private string? _restoreFocusDisplay;
     internal bool InStandby => _standby;
-    internal void SetStandby(bool standby)
+    internal void SetStandby(bool standby, bool minimizedTogether = false)
     {
-        if (_disposed || _standby == standby) return;
+        standby |= minimizedTogether;
+        if (_disposed || (_standby == standby && _minimizedTogether == minimizedTogether)) return;
+        var wasMinimizedTogether = _minimizedTogether;
+        var standbyChanged = _standby != standby;
         _standby = standby;
-        _modeNotice.Suspended = standby;
-        _audio.SetPaused(standby);
-        _youtube.SetStandby(standby);
-        if(standby && _streaming is not null)_tasks.Run(token=>_streaming.StopAsync(token), "Pause retained streaming providers for standby");
-        _displays.SetStandby(standby);
-        if (!standby) _configurationShortcut.SwitchTo("Controller");
+        _minimizedTogether = minimizedTogether;
+        if (standbyChanged)
+        {
+            _modeNotice.Suspended = standby;
+            _audio.SetPaused(standby);
+            _youtube.SetStandby(standby);
+            if (standby && _streaming is not null) _tasks.Run(token => _streaming.StopAsync(token), "Pause retained streaming providers for standby");
+        }
+        _displays.SetStandby(standby, minimizedTogether);
+        if (!minimizedTogether && wasMinimizedTogether)
+        {
+            var requestedDisplay = _restoreFocusDisplay;
+            _restoreFocusDisplay = null;
+            if (!standby && requestedDisplay is not null) _displays.Select(requestedDisplay)?.FocusConfiguration();
+        }
+        else if (!standby) _configurationShortcut.SwitchTo("Controller");
         if (standby) _modeNotice.Hide();
         UpdateHotkeys(_options.ConfigurationMode);
-        Telemetry.Info(standby ? "ExperienceStandby" : "ExperienceResumed", new { PlaybackPaused = standby });
+        Telemetry.Info(standby ? "ExperienceStandby" : "ExperienceResumed", new { PlaybackPaused = standby, MinimizedTogether = minimizedTogether });
+    }
+    private void SynchronizeControllerStandby() => SetStandby(PhotoBooth.Windows.ConfigurationShortcut.ControllerInStandby,
+        PhotoBooth.Windows.ConfigurationShortcut.ControllerMinimizedTogether);
+
+    private void RequestRestoreTogether(string? display)
+    {
+        if (_disposed || !_minimizedTogether) return;
+        _restoreFocusDisplay = display ?? _displays.Select(null)?.DisplayName;
+        if (!PhotoBooth.Windows.ConfigurationShortcut.RequestRestoreTogether()) SynchronizeControllerStandby();
     }
     private string? _deviceFailure;
     private bool _addScreenArmed, _editingText, _addingScreen;
@@ -396,6 +420,8 @@ internal sealed partial class ExperienceHost : IAsyncDisposable
     internal CaptureHealth[] CaptureHealth => _displays.CaptureHealth;
     internal HomeAssistantHealth HomeAssistantHealth => _displays.HomeAssistantHealth;
     internal IEnumerable<MainWindow> DisplayWindows => _displays.Windows;
+    internal bool RestoreTrayVisible => _displays.RestoreTrayVisible;
+    internal void RestoreFromTray() => _displays.RestoreFromTray();
     internal RenderHealth[] RendererHealth => _displays.RendererHealth;
     internal RendererRecoveryOptions RecoveryOptions => _options.RendererRecovery;
     internal bool ControllerSupervisionEnabled => _options.ControllerSupervisionEnabled && _options.LocalController.Enabled;
@@ -409,6 +435,7 @@ internal sealed partial class ExperienceHost : IAsyncDisposable
         _audio = new(dispatcher);
         _calibration = new(() => _options, () => _displays!.Windows.SelectMany(window => window.Surfaces), _configuration.Store, _configuration.ReloadAsync);
         _displays = new(dispatcher, _calibration);
+        _displays.RestoreTogetherRequested += () => RequestRestoreTogether(_calibration.SelectedDisplayName);
         _screenMedia = new(dispatcher, _displays.UpdateMediaCatalog);
         _displays.CloseRequested += () => CloseRequested?.Invoke();
         _announcements = new(() => _options);
@@ -425,9 +452,9 @@ internal sealed partial class ExperienceHost : IAsyncDisposable
         _definitions = new(async definitions => { await _configuration.Store.ApplyControllerDefinitionsAsync(definitions); await _configuration.ReloadAsync(); });
         _localController = new(dispatcher, _definitions.ApplyAsync);
         _listener = new(dispatcher, () => _options, HandleRequest, eventReceived: ReceiveStreamingEvent, discovered: () => _announcements.RequestAnnouncement(), deviceReceived: _externalDevices.Submit);
-        _configurationShortcut = new("Experience", () => _options.ConfigurationMode, enabled => _tasks.Run(token => SetSharedConfigurationAsync(enabled, token), "Set shared configuration"), FocusExperience,
+        _configurationShortcut = new("Experience", () => _options.ConfigurationMode, enabled => _tasks.Run(token => SetSharedConfigurationAsync(enabled, token), "Set shared configuration"), FocusRequested,
             () => dispatcher.BeginInvoke(new Action(() => ShutdownRequested?.Invoke())),
-            standby => dispatcher.BeginInvoke(new Action(() => SetStandby(standby))));
+            _ => dispatcher.BeginInvoke(new Action(SynchronizeControllerStandby)));
         _hotkeys = new(() => _configurationShortcut.SwitchTo("Controller"), () =>
         {
             if (_disposed || _restartRequested || !_options.ConfigurationMode || _editingText)
@@ -528,7 +555,7 @@ internal sealed partial class ExperienceHost : IAsyncDisposable
     }
     public void Start()
     {
-        SetStandby(PhotoBooth.Windows.ConfigurationShortcut.ControllerInStandby);
+        SynchronizeControllerStandby();
         // Reject an unrecoverable configuration before opening any output or network listener.
         _configuration.LoadInitial();
         _externalDevices.Apply(_options.ExternalDevices);
@@ -545,6 +572,16 @@ internal sealed partial class ExperienceHost : IAsyncDisposable
         _audioPoll.Start();
         _spotify.Start();
         _tasks.Run(PollAudioAsync, "Initial audio inventory");
+    }
+    private void FocusRequested()
+    {
+        if (_disposed) return;
+        if (_minimizedTogether)
+        {
+            RequestRestoreTogether(_calibration.SelectedDisplayName);
+            return;
+        }
+        FocusExperience();
     }
     internal void FocusExperience()
     {
@@ -810,7 +847,7 @@ internal sealed partial class ExperienceHost : IAsyncDisposable
     }
     private async Task PollAudioAsync(CancellationToken token)
     {
-        if (!_disposed) SetStandby(PhotoBooth.Windows.ConfigurationShortcut.ControllerInStandby);
+        if (!_disposed) SynchronizeControllerStandby();
         if (_polling || _disposed)
             return;
         _polling = true;
@@ -935,7 +972,7 @@ internal sealed partial class ExperienceHost : IAsyncDisposable
     {
         if (_disposed)
             return;
-        SetStandby(PhotoBooth.Windows.ConfigurationShortcut.ControllerInStandby);
+        SynchronizeControllerStandby();
         if (_standby) { Telemetry.Info("PlaybackCommandIgnoredStandby", new { request.Command, request.Value }, request.RequestId); return; }
         if (string.Equals(request.Experience, "background", StringComparison.OrdinalIgnoreCase)) { HandleBackgroundFade(request); return; }
         if (string.Equals(request.Experience, "youtube", StringComparison.OrdinalIgnoreCase))

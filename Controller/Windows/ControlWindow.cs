@@ -50,6 +50,8 @@ internal sealed class ControlWindow : Form
     private bool _closing, _closed;
     private bool _allowExit, _shutdownBoth, _restarting;
     private volatile bool _standby;
+    private bool _paused, _minimizedTogether, _restoringWithoutActivation;
+    protected override bool ShowWithoutActivation => _restoringWithoutActivation;
     private bool? _lastConfigurationMode;
     private long _nextDisplayCheck;
     private string? _displayTarget, _unavailableDisplay;
@@ -59,7 +61,8 @@ internal sealed class ControlWindow : Form
     {
         _path = path;
         _configurationShortcut = new("Controller", () => _host?.Options.ConfigurationMode == true, enabled => { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(() => SetSharedConfiguration(enabled))); }, () => { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(FocusEditor)); }, () => { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(ExitController)); },
-            minimize: () => { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(MinimizeController)); });
+            minimize: () => { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(MinimizeBoth)); },
+            restoreTogether: () => { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(() => { if (_minimizedTogether) RestoreFromTray(activate: false); })); });
         _templateDirectory = templateDirectory;
         using (var icon = typeof(ControlWindow).Assembly.GetManifestResourceStream("Controller.Assets.Application.ico")
             ?? throw new InvalidOperationException("The Controller icon is missing."))
@@ -120,7 +123,7 @@ internal sealed class ControlWindow : Form
         }
         _editorButton = PageButton("Perspectives"); _liveButton = PageButton("Live"); _showButton = PageButton("Scenes");
         _backButton = new(ToolbarGlyph.Return, "Return to dashboard") { Visible = false };
-        _powerButton = new(RestartBoth, ShutdownBoth, MinimizeController, TogglePauseBoth);
+        _powerButton = new(RestartBoth, ShutdownBoth, MinimizeBoth, TogglePauseBoth);
         navigation.Controls.AddRange([_powerButton, configuration, _editorButton, _showButton, _liveButton, _backButton]);
         _toolbarTips.SetToolTip(_backButton, "Return to dashboard");
         _toolbarTips.SetToolTip(configuration, "Enter configuration mode (Ctrl+Shift+C)");
@@ -231,6 +234,7 @@ internal sealed class ControlWindow : Form
         {
             _host = await Task.Run(() => new ControllerHost(_path, _templateDirectory));
             if (_closing) { await _host.DisposeAsync(); _host = null; _closed = true; Close(); return; }
+            if (_standby) _host.SetStandby(true);
             if (_templateDirectory is not null)
             {
                 var sharedRelease = PhotoBooth.Configuration.MachineConfigurationFiles.ApplicationDirectory("Controller");
@@ -393,16 +397,28 @@ internal sealed class ControlWindow : Form
         Close();
     }
 
-    internal void RestoreFromTray()
+    internal void RestoreFromTray() => RestoreFromTray(activate: true);
+    private void RestoreFromTray(bool activate)
     {
         if (_closing || _closed) return;
-        WindowState = FormWindowState.Normal;
-        Show();
-        _trayIcon.Visible = false;
-        _displayPlacement = null; _nextDisplayCheck = 0;
-        if (_host is not null) ApplyDisplayPlacement(_host.Options);
-        else if (Screen.PrimaryScreen is { } display) Bounds = display.Bounds;
-        Activate(); Focus();
+        if (_minimizedTogether)
+        {
+            _minimizedTogether = false;
+            UpdateStandby();
+            _host?.Log.Info("ApplicationsRestoredTogether", "Restoring Controller and Experience");
+        }
+        _restoringWithoutActivation = !activate;
+        try
+        {
+            WindowState = FormWindowState.Normal;
+            Show();
+            _trayIcon.Visible = false;
+            _displayPlacement = null; _nextDisplayCheck = 0;
+            if (_host is not null) ApplyDisplayPlacement(_host.Options);
+            else if (Screen.PrimaryScreen is { } display) Bounds = display.Bounds;
+            if (activate) { Activate(); Focus(); }
+        }
+        finally { _restoringWithoutActivation = false; }
         _host?.Log.Info("ControllerRestored", "Controller restored from the system tray");
     }
     private void MinimizeController()
@@ -411,20 +427,31 @@ internal sealed class ControlWindow : Form
         _trayIcon.Visible = true;
         Hide();
     }
+    internal void MinimizeBoth()
+    {
+        if (_closing || _closed || _restarting || _minimizedTogether) return;
+        _minimizedTogether = true;
+        UpdateStandby();
+        MinimizeController();
+        _host?.Log.Info("ApplicationsMinimizedTogether", "Minimizing Controller and Experience");
+    }
     internal void TogglePauseBoth()
     {
         if (_closing || _closed || _restarting) return;
-        SetStandby(!_standby);
-        _powerButton.Paused = _standby;
+        _paused = !_paused;
+        UpdateStandby();
+        _powerButton.Paused = _paused;
     }
-    private void SetStandby(bool standby)
+    private void UpdateStandby()
     {
-        if (_standby == standby) return;
+        var standby = _paused || _minimizedTogether;
+        var changed = _standby != standby;
         _standby = standby;
         // Publish resume before unfreezing commands; a local Experience can then
         // resume itself before handling the first cue even if its UI message is pending.
-        if (standby) { _host?.SetStandby(true); _configurationShortcut.SetStandby(true); }
-        else { _configurationShortcut.SetStandby(false); _host?.SetStandby(false); }
+        if (changed && standby) _host?.SetStandby(true);
+        _configurationShortcut.SetStandby(standby, _minimizedTogether);
+        if (changed && !standby) _host?.SetStandby(false);
     }
     private void RestartBoth()
     {

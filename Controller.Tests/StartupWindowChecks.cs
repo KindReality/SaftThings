@@ -74,11 +74,27 @@ internal static class StartupWindowChecks
                 Check(!window.Visible && !experiencePaused && !PhotoBooth.Windows.ConfigurationShortcut.ControllerInStandby,
                     "Native minimize hides Controller without pausing Experience");
                 window.RestoreFromTray();
+                var power = Descendants(window).OfType<PowerToolbarButton>().Single();
+                power.MinimizeItem.PerformClick();
+                await Until(() => !window.Visible && experiencePaused && PhotoBooth.Windows.ConfigurationShortcut.ControllerMinimizedTogether);
+                Check(PhotoBooth.Windows.ConfigurationShortcut.ControllerInStandby, "Dropdown minimizes both applications into temporary standby");
+                await Task.Delay(1100);
+                Check(!window.Visible && experiencePaused, "Polling does not restore either minimized application");
+                window.RestoreFromTray();
+                await Until(() => window.Visible && !experiencePaused);
+                Check(!PhotoBooth.Windows.ConfigurationShortcut.ControllerMinimizedTogether && !PhotoBooth.Windows.ConfigurationShortcut.ControllerInStandby,
+                    "Restoring Controller from the tray restores both applications");
+                Check(PhotoBooth.Windows.ConfigurationShortcut.RequestMinimize("Controller"), "Experience can request joint minimize through the local shortcut");
+                await Until(() => !window.Visible && experiencePaused && PhotoBooth.Windows.ConfigurationShortcut.ControllerMinimizedTogether);
+                Check(PhotoBooth.Windows.ConfigurationShortcut.RequestRestoreTogether(), "Experience tray restore can request joint restore");
+                await Until(() => window.Visible && !experiencePaused);
+                Check(!PhotoBooth.Windows.ConfigurationShortcut.ControllerMinimizedTogether, "Restoring Experience restores the Controller workspace too");
                 window.TogglePauseBoth(); await Until(() => experiencePaused);
                 Check(window.Visible && PhotoBooth.Windows.ConfigurationShortcut.ControllerInStandby, "Pause Both enters standby with Controller visible");
-                window.WindowState = FormWindowState.Minimized;
+                power.MinimizeItem.PerformClick();
+                await Until(() => !window.Visible && PhotoBooth.Windows.ConfigurationShortcut.ControllerMinimizedTogether);
                 window.RestoreFromTray();
-                Check(window.Visible && experiencePaused, "Tray restore preserves an explicit pause");
+                Check(window.Visible && experiencePaused && !PhotoBooth.Windows.ConfigurationShortcut.ControllerMinimizedTogether, "Restoring both preserves an explicit Pause Both state");
                 window.TogglePauseBoth(); await Until(() => !experiencePaused);
                 Check(!PhotoBooth.Windows.ConfigurationShortcut.ControllerInStandby, "Resume Both clears standby");
             }

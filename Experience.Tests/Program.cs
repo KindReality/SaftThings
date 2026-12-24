@@ -30,6 +30,7 @@ internal static class TestSuites
         if (arguments.SequenceEqual(["--configuration-replica"]) || arguments.SequenceEqual(["--configuration-backup"])) { await ConfigurationBackupChecks.Run(); return; }
         if (arguments.SequenceEqual(["--deployment-root"])) { DeploymentRootChecks.Run(); return; }
         if (arguments.SequenceEqual(["--standby"])) { await StandbyHardwareChecks.Run(); return; }
+        if (arguments.SequenceEqual(["--paired-minimize"])) { await StandbyHardwareChecks.Run(pairedMinimizeOnly: true); return; }
         if (arguments.SequenceEqual(["--standby-visualization"])) { await StandbyHardwareChecks.Run(visualization: true); return; }
         if (arguments.SequenceEqual(["--role-catalog"])) { await RoleCatalogChecks.Run(); await PerspectiveChecks.Run(); return; }
         if (arguments.SequenceEqual(["--video-speed"])) { VideoSpeedChecks.Run(); await VideoSpeedHardwareChecks.Run(); return; }

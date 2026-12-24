@@ -36,6 +36,7 @@ internal sealed class PowerToolbarButton : UserControl
         RestartItem = new("Restart", null, (_, _) => restart());
         ShutdownItem = new("Shutdown", null, (_, _) => shutdown());
         MinimizeItem = new("Minimize to tray", null, (_, _) => minimize());
+        MinimizeItem.ToolTipText = "Minimize Controller and Experience together";
         PauseItem = new("Pause Both", null, (_, _) => togglePause());
         Menu.Items.Add(MinimizeItem); Menu.Items.Add(PauseItem); Menu.Items.Add(RestartItem); Menu.Items.Add(ShutdownItem);
         Menu.BackColor = DarkTheme.Surface; Menu.ForeColor = DarkTheme.Text; Menu.AccessibleName = "Controller power menu";
@@ -44,7 +45,7 @@ internal sealed class PowerToolbarButton : UserControl
         MinimizeItem.Padding = PauseItem.Padding = RestartItem.Padding = ShutdownItem.Padding = new(10, 6, 10, 6);
         RestartButton.Click += (_, _) => restart();
         MenuButton.Click += (_, _) => OpenMenu();
-        _tips.SetToolTip(RestartButton, "Restart Controller and Experience"); _tips.SetToolTip(MenuButton, "Minimize Controller, pause or resume both, restart or shut down");
+        _tips.SetToolTip(RestartButton, "Restart Controller and Experience"); _tips.SetToolTip(MenuButton, "Minimize both applications, pause or resume both, restart or shut down");
         RestartEnabled = ShutdownEnabled = false;
     }
     private void UpdateMenu()
