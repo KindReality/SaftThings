@@ -69,7 +69,7 @@ internal sealed class DenonReceiver(string port, Func<string, CancellationToken,
             var target = command.VolumeDb ?? throw new ArgumentException("A volume is required.");
             state = RampVolume(state, target, isVolumeTargetCurrent, token);
             return isVolumeTargetCurrent() && command.StereoThresholdDb is decimal threshold
-                ? ConfirmStereoMode(state, threshold, token) : state;
+                ? ConfirmStereoMode(state, threshold, command.StereoReturnThresholdDb ?? threshold, token) : state;
         }
         decimal? desired = command.Command switch
         {
@@ -122,14 +122,14 @@ internal sealed class DenonReceiver(string port, Func<string, CancellationToken,
         return db;
     }
 
-    private DenonState ConfirmStereoMode(DenonState state, decimal thresholdDb, CancellationToken token)
+    private DenonState ConfirmStereoMode(DenonState state, decimal thresholdDb, decimal returnThresholdDb, CancellationToken token)
     {
-        var desired = state.VolumeDb > thresholdDb ? FiveChannelStereo : Stereo;
-        bool Matches(string reply) => reply == desired ||
-            (desired == FiveChannelStereo && reply == "MS5CH/7CH STEREO");
-
         var observed = Query("MS?", reply => reply.StartsWith("MS", StringComparison.Ordinal) &&
             reply.Length is > 2 and <= 27 && reply[2] != '?', token);
+        static bool IsFiveChannel(string reply) => reply is FiveChannelStereo or "MS5CH/7CH STEREO";
+        var desired = state.VolumeDb > thresholdDb || (state.VolumeDb > returnThresholdDb && IsFiveChannel(observed))
+            ? FiveChannelStereo : Stereo;
+        bool Matches(string reply) => desired == FiveChannelStereo ? IsFiveChannel(reply) : reply == Stereo;
         if (!Matches(observed))
         {
             Send(desired, token);

@@ -46,7 +46,8 @@ public sealed record ExternalDeviceCapability
 }
 
 internal sealed record MatrixRoute(int Output, int Input);
-internal sealed record ExternalDeviceCommand(string Peripheral, string Command, MatrixRoute[] Routes, decimal? VolumeDb = null, decimal? StereoThresholdDb = null)
+internal sealed record ExternalDeviceCommand(string Peripheral, string Command, MatrixRoute[] Routes, decimal? VolumeDb = null,
+    decimal? StereoThresholdDb = null, decimal? StereoReturnThresholdDb = null)
 {
     internal static bool IsDevice(JsonElement body) => body.ValueKind == JsonValueKind.Object &&
         Text(body, "experience")?.Equals("device", StringComparison.OrdinalIgnoreCase) == true;
@@ -73,9 +74,13 @@ internal sealed record ExternalDeviceCommand(string Peripheral, string Command, 
         var node = Field(body, "routes");
         var volume = Field(body, "volumeDb");
         var stereoThreshold = Field(body, "stereoThresholdDb");
+        var stereoReturn = Field(body, "stereoReturnThresholdDb");
         var hasStereoThreshold = stereoThreshold.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined);
+        var hasStereoReturn = stereoReturn.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined);
         if (hasStereoThreshold && action != "volume_set")
             throw new ArgumentException("Only receiver volume_set accepts stereoThresholdDb.");
+        if (hasStereoReturn && !hasStereoThreshold)
+            throw new ArgumentException("A stereo return threshold requires a stereo activation threshold.");
         if (action != "route")
         {
             if (node.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)) throw new ArgumentException("This command does not accept routes.");
@@ -87,7 +92,14 @@ internal sealed record ExternalDeviceCommand(string Peripheral, string Command, 
                 {
                     if (!TryReceiverDb(stereoThreshold, out var threshold))
                         throw new ArgumentException("Receiver stereo threshold must be from -80 to +18 dB in half-dB increments.");
-                    return new(name, action, [], db, threshold);
+                    decimal? returnThreshold = null;
+                    if (hasStereoReturn)
+                    {
+                        if (!TryReceiverDb(stereoReturn, out var lower) || lower > threshold)
+                            throw new ArgumentException("The stereo return threshold must be a valid volume at or below the activation threshold.");
+                        returnThreshold = lower;
+                    }
+                    return new(name, action, [], db, threshold, returnThreshold);
                 }
                 return new(name, action, [], db);
             }

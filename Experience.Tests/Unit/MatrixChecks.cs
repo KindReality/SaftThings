@@ -89,8 +89,8 @@ internal static class MatrixChecks
         using var denon = new DenonReceiver("COM5", Exchange);
         var initial = (DenonState)denon.Start(CancellationToken.None);
         Check(initial == new DenonState(true, -.5m, false) && writes.SequenceEqual(["PW?", "MV?", "MU?"]), "AVR-3805 starts with read-only queries and parses the confirmed half-dB volume.");
-        DenonState Execute(string action, decimal? db = null, decimal? threshold = null) =>
-            (DenonState)denon.Execute(new("denon", action, [], db, StereoThresholdDb: threshold), _ => true, CancellationToken.None);
+        DenonState Execute(string action, decimal? db = null, decimal? threshold = null, decimal? returnThreshold = null) =>
+            (DenonState)denon.Execute(new("denon", action, [], db, threshold, returnThreshold), _ => true, CancellationToken.None);
         Check(Execute("volume_down").VolumeDb == -1 && volume == "MV79" && Execute("volume_up").VolumeDb == -.5m, "Receiver volume steps use verified half-dB readback.");
         writes.Clear();
         Check(Execute("volume_set", -20.5m).VolumeDb == -20.5m && volume == "MV595" &&
@@ -156,6 +156,21 @@ internal static class MatrixChecks
         Check(Execute("volume_set", 18m).VolumeDb == 18m &&
             writes.Count(command => command.StartsWith("MV") && command != "MV?") is > 1 and <= 40,
             "A full-range ramp leaves minimum progressively and bounds the total number of serial writes.");
+
+        acceptMode = true;
+        volume = "MV60";
+        mode = "MSSTEREO";
+        Check(Execute("volume_set", -10m, -10m, -20m).SoundMode == "STEREO" &&
+            Execute("volume_set", -9.5m, -10m, -20m).SoundMode == "5CH/7CH STEREO" &&
+            Execute("volume_set", -10m, -10m, -20m).SoundMode == "5CH/7CH STEREO" &&
+            Execute("volume_set", -19.5m, -10m, -20m).SoundMode == "5CH/7CH STEREO" &&
+            Execute("volume_set", -20m, -10m, -20m).SoundMode == "STEREO",
+            "Five-channel stereo engages above High and remains selected until the volume reaches Medium.");
+
+        foreach (var invalid in new object[] { -9.5m, -20.25m, "-20" })
+            Reject(() => ExternalDeviceCommand.Parse(JsonSerializer.SerializeToElement(new
+                { experience = "device", peripheral = "denon", command = "volume_set", volumeDb = -10m,
+                  stereoThresholdDb = -10m, stereoReturnThresholdDb = invalid })));
     }
 
     private static async Task DenonRampWorkerChecks()
