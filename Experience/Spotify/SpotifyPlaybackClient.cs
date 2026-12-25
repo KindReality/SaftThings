@@ -101,9 +101,8 @@ internal sealed partial class SpotifyPlaybackClient(HttpClient http, SpotifyAuth
         var destinations = devices.RootElement.GetProperty("devices").EnumerateArray().Take(30).Select(device => new SpotifyDestination(
             device.GetProperty("id").GetString(), device.GetProperty("name").GetString() ?? "Spotify device",
             device.GetProperty("is_active").GetBoolean(), device.GetProperty("is_restricted").GetBoolean(),
-            device.TryGetProperty("supports_volume", out var supported) && supported.ValueKind == JsonValueKind.True &&
-            device.TryGetProperty("volume_percent", out var volume) && volume.ValueKind == JsonValueKind.Number && volume.TryGetInt32(out var percent) && percent is >= 0 and <= 100
-                ? percent : null,
+            device.TryGetProperty("supports_volume", out var supported) && supported.ValueKind == JsonValueKind.True
+                ? SpotifyPlayback.ReadVolumePercent(device) : null,
             device.TryGetProperty("type", out var type) ? type.GetString() : null)).ToArray();
         if (volumeAction is not null)
         {
@@ -118,11 +117,7 @@ internal sealed partial class SpotifyPlaybackClient(HttpClient http, SpotifyAuth
                 "spotify_mute" => MutedVolumes.GetValueOrDefault(id, 5),
                 _ => throw new ArgumentException("Unknown Spotify volume command.")
             };
-            using var request = new HttpRequestMessage(HttpMethod.Put,
-                $"https://api.spotify.com/v1/me/player/volume?volume_percent={target}&device_id={Uri.EscapeDataString(id)}");
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.AccessToken);
-            using var changed = await SendSpotifyRequestAsync(session, request, cancellation).ConfigureAwait(false);
-            RequireSuccess(changed);
+            await SetVolumeAsync(session, id, target, cancellation).ConfigureAwait(false);
             if (volumeAction == "spotify_mute" && current > 0) MutedVolumes[id] = current;
         }
         if (destination is not null)
@@ -139,6 +134,13 @@ internal sealed partial class SpotifyPlaybackClient(HttpClient http, SpotifyAuth
         }
         using var playback = await GetAsync(session, cancellation).ConfigureAwait(false);
         return new(await ParseAsync(playback, cancellation).ConfigureAwait(false), destinations, canTransfer);
+    }
+
+    private async Task SetVolumeAsync(SpotifyAuthorization session, string deviceId, int percent, CancellationToken token)
+    {
+        using var response = await SendSpotifyAsync(session, HttpMethod.Put,
+            $"/me/player/volume?volume_percent={percent}&device_id={Uri.EscapeDataString(deviceId)}", null, token).ConfigureAwait(false);
+        RequireSuccess(response);
     }
 
     internal async Task<SpotifyPlayback> ActivateLocalDeviceAsync(string host, CancellationToken cancellation,

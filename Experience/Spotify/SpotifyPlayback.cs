@@ -27,8 +27,15 @@ internal sealed record SpotifyPlayback
     public string? DeviceType { get; init; }
     public bool DeviceActive { get; init; }
     public bool DeviceRestricted { get; init; }
+    internal int? DeviceVolumePercent { get; init; }
 
-    internal bool SameSelection(SpotifyPlayback other) => this with { PositionSeconds = null } == other with { PositionSeconds = null };
+    internal bool SameSelection(SpotifyPlayback other) =>
+        this with { PositionSeconds = null, DeviceVolumePercent = null } ==
+        other with { PositionSeconds = null, DeviceVolumePercent = null };
+
+    internal static int? ReadVolumePercent(JsonElement device) => device.ValueKind == JsonValueKind.Object &&
+        device.TryGetProperty("volume_percent", out var value) && value.ValueKind == JsonValueKind.Number &&
+        value.TryGetInt32(out var percent) && percent is >= 0 and <= 100 ? percent : null;
 
     internal static string? TrackId(string? value)
     {
@@ -69,7 +76,8 @@ internal sealed record SpotifyPlayback
             Repeat = Text(root, "repeat_state"),
             Album = Text(Field(item, "album"), "name"), PositionSeconds = Seconds(root, "progress_ms"), DurationSeconds = Seconds(item, "duration_ms"),
             DeviceId = Text(device, "id"), DeviceName = Text(device, "name"), DeviceType = Text(device, "type"),
-            DeviceActive = Flag(device, "is_active"), DeviceRestricted = Flag(device, "is_restricted")
+            DeviceActive = Flag(device, "is_active"), DeviceRestricted = Flag(device, "is_restricted"),
+            DeviceVolumePercent = ReadVolumePercent(device)
         };
     }
 }

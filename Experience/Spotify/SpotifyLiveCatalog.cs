@@ -249,8 +249,11 @@ internal sealed partial class SpotifyPlaybackClient
             using var shuffle = await SendSpotifyAsync(session, HttpMethod.Put, "/me/player/shuffle?state=false&device_id=" + device, null, token);
             RequireSuccess(shuffle);
         }
-        // Repeat/shuffle and device activation may take time. A natural transition
-        // to the requested track during preflight must never be restarted.
+        if (player.DeviceVolumePercent != 100)
+            await SetVolumeAsync(session, player.DeviceId!, 100, token);
+
+        // Recheck the same destination after preparing its player settings.
+        // A natural transition during preflight must never be restarted.
         var latest = await ReadAsync(token);
         if (latest is null || latest.DeviceId != player.DeviceId || !latest.DeviceActive || latest.DeviceRestricted ||
             !string.Equals(latest.DeviceName, host, StringComparison.OrdinalIgnoreCase) ||
@@ -262,6 +265,8 @@ internal sealed partial class SpotifyPlaybackClient
                 return alreadyPlaying;
             throw new InvalidOperationException("Spotify began playing another song; waiting for it to finish.");
         }
+        if (latest.DeviceVolumePercent is < 100)
+            throw new InvalidOperationException($"Spotify did not confirm 100% playback volume on {host}.");
         token.ThrowIfCancellationRequested();
         // Mark the submission boundary before the only play request. A timeout
         // after this point is ambiguous and cannot authorize a second start.

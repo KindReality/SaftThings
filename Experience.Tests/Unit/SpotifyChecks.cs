@@ -168,11 +168,12 @@ internal static class SpotifyChecks
             id, name = "Your Woman", type = "track", duration_ms = 259893,
             external_ids = new { isrc = recording }, linked_from = new { id = linked }
         });
-        string Player(string id, string? recording, string? linked = null, string deviceId = "beta", string deviceType = "Computer", bool playing = true, string deviceName = "BETA") => JsonSerializer.Serialize(new
+        string Player(string id, string? recording, string? linked = null, string deviceId = "beta", string deviceType = "Computer",
+            bool playing = true, string deviceName = "BETA", int volume = 100) => JsonSerializer.Serialize(new
         {
             is_playing = playing, currently_playing_type = "track", progress_ms = 17000, repeat_state = "off", shuffle_state = false,
             item = new { uri = "spotify:track:" + id, name = "Your Woman", external_ids = new { isrc = recording }, linked_from = new { id = linked } },
-            device = new { id = deviceId, name = deviceName, type = deviceType, is_active = true, is_restricted = false }
+            device = new { id = deviceId, name = deviceName, type = deviceType, is_active = true, is_restricted = false, volume_percent = volume }
         });
         using var selectedJson = JsonDocument.Parse(Catalog(original, isrc));
         var selected = SpotifyPlaybackClient.ParseLiveTrack(selectedJson.RootElement)!;
@@ -273,9 +274,16 @@ internal static class SpotifyChecks
             var native = await client.CommitLiveNextAsync(selected, original, unrelated, "BETA", default, "beta");
             Check(native.Count == 1 && native.FirstTrackId == unrelated, "Verify the committed next recording through Spotify's queue.");
             handler.Replies.Enqueue(_ => Json("""{"devices":[{"id":"beta","name":"BETA","type":"Computer","is_active":true,"is_restricted":false}]}"""));
-            handler.Replies.Enqueue(_ => Json(Player(unrelated, "GBABC9700002", playing: false)));
-            handler.Replies.Enqueue(_ => Json(Player(unrelated, "GBABC9700002", playing: false)));
             var submitted = false;
+            handler.Replies.Enqueue(_ => Json(Player(unrelated, "GBABC9700002", playing: false, volume: 25)));
+            handler.Replies.Enqueue(request =>
+            {
+                Check(!submitted && request.Method == HttpMethod.Put &&
+                      request.RequestUri!.PathAndQuery == "/v1/me/player/volume?volume_percent=100&device_id=beta",
+                    "Live sets its verified Beta Spotify player to 100% before submitting playback.");
+                return new(HttpStatusCode.NoContent);
+            });
+            handler.Replies.Enqueue(_ => Json(Player(unrelated, "GBABC9700002", playing: false)));
             handler.Replies.Enqueue(request =>
             {
                 Check(submitted && request.Method == HttpMethod.Put && request.RequestUri!.PathAndQuery == "/v1/me/player/play?device_id=beta",
@@ -296,8 +304,8 @@ internal static class SpotifyChecks
             handler.Replies.Enqueue(_ => Json(Player(actual, isrc)));
             submitted = false;
             confirmed = await client.PlayLiveTrackAsync(selected, "BETA", default, beforeSubmission: () => submitted = true);
-            Check(!submitted && SpotifyPlayback.TrackId(confirmed.ItemId) == actual,
-                "A recording that begins during Live preflight is adopted without another play request.");
+            Check(!submitted && SpotifyPlayback.TrackId(confirmed.ItemId) == actual && handler.Replies.Count == 0,
+                "Live leaves a natural transition alone and skips a volume write when Spotify already reports 100%.");
             handler.Replies.Enqueue(_ => Json(Player(actual, null)));
             handler.Replies.Enqueue(request =>
             {
