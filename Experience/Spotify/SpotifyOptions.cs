@@ -3,7 +3,6 @@ namespace Experience;
 public sealed record SpotifyOptions
 {
     public bool Enabled { get; init; } = true;
-    public bool StartMinimized { get; init; } = true;
     public bool ShowWindowFirst { get; init; }
     public string ExecutablePath { get; init; } = "";
     public double PollIntervalSeconds { get; init; } = 15;

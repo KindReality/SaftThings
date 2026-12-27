@@ -11,8 +11,7 @@ internal static class SpotifyChecks
     internal static async Task Run()
     {
         new SpotifyOptions().Validate();
-        Check(new SpotifyOptions().StartMinimized, "Spotify defaults to minimized startup and supervision.");
-        var configured = new ExperienceOptions { Spotify = new() { Enabled = false, StartMinimized = true, PollIntervalSeconds = 20 } };
+        var configured = new ExperienceOptions { Spotify = new() { Enabled = false, PollIntervalSeconds = 20 } };
         Check(ExperienceOptions.Parse(JsonSerializer.Serialize(configured)).Spotify == configured.Spotify, "Spotify settings survive the existing Experience configuration parser.");
         foreach (var invalid in new[] { double.NaN, 0, 4, 3601 })
         {
@@ -40,7 +39,7 @@ internal static class SpotifyChecks
         await MonitorChecks();
         OutputRecoveryChecks();
         var blocking = new BlockingClient();
-        var worker = new SpotifyMonitor(() => new(), blocking, new Application(), (_, _) => { });
+        var worker = new SpotifyMonitor(() => new(), () => true, blocking, new Application { Ids = [1] }, (_, _) => { });
         worker.Start();
         await blocking.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
         await worker.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
@@ -501,11 +500,20 @@ internal static class SpotifyChecks
     {
         var client = new Client(); var app = new Application(); var events = new List<(string Name, object Data)>();
         var options = new SpotifyOptions();
-        await using var monitor = new SpotifyMonitor(() => options, client, app, (name, data) => events.Add((name, data)));
+        var ownsPlayback = false;
+        await using var monitor = new SpotifyMonitor(() => options, () => ownsPlayback, client, app,
+            (name, data) => events.Add((name, data)));
         var now = DateTimeOffset.UtcNow;
-        client.Playback = Track(); app.Ids = [1, 2];
+        await monitor.PollAsync(now.AddSeconds(-2), default);
+        Check(client.Calls == 0 && monitor.Current.Connection == "AppClosed", "A closed Spotify app makes no background requests.");
+        client.Playback = Track();
+        app.Ids = [1, 2];
+        await monitor.PollAsync(now.AddSeconds(-1), default);
+        Check(client.Calls == 0 && monitor.Current.ApplicationRunning && monitor.Current.Connection == "Idle",
+            "An open Spotify app makes no background requests while Experience has no selected Spotify output.");
+        ownsPlayback = true;
         await monitor.PollAsync(now, default);
-        Check(monitor.Current.ApplicationRunning && monitor.Current.Playback.DeviceName == "Phone" && app.Starts == 0,
+        Check(monitor.Current.ApplicationRunning && monitor.Current.Playback.DeviceName == "Phone",
             "A local Spotify process does not imply playback is local, and an existing instance is left alone.");
         client.Playback = Track() with { PositionSeconds = 20 };
         await monitor.PollAsync(now.AddSeconds(5), default);
@@ -525,40 +533,41 @@ internal static class SpotifyChecks
         client.Failure = null; client.Playback = SpotifyPlayback.Empty;
         await monitor.PollAsync(now.AddMinutes(10), default);
         Check(!monitor.Current.PlaybackStale && monitor.Current.Playback.Title is null && monitor.Current.Connection == "Connected", "Monitoring recovers and clears an ended playback after backoff.");
+        var calls = client.Calls;
+        await monitor.PollAsync(now.AddMinutes(10).AddSeconds(16), default);
+        Check(client.Calls == calls, "An idle Spotify player checks less often even while the output is selected.");
 
         app.Ids = [];
-        await monitor.PollAsync(now.AddMinutes(10).AddSeconds(5), default);
-        await monitor.PollAsync(now.AddMinutes(10).AddSeconds(10), default);
-        Check(app.Starts == 1, "Application supervision requests minimized startup with a bounded retry interval.");
-        app.Ids = [3];
-        await monitor.PollAsync(now.AddMinutes(11), default);
-        Check(app.Starts == 1 && monitor.Current.ProcessIds.SequenceEqual([3]), "An application restart is detected without launching a duplicate.");
-        app.Ids = [];
-        await monitor.PollAsync(now.AddMinutes(11).AddSeconds(5), default);
-        Check(app.Starts == 2, "Spotify is relaunched after its running process disappears.");
-        options = options with { StartMinimized = false };
-        await monitor.PollAsync(now.AddMinutes(11).AddSeconds(40), default);
-        Check(app.Starts == 2, "Explicit monitor-only configuration still prevents startup.");
-        options = options with { Enabled = false };
-        var calls = client.Calls;
         await monitor.PollAsync(now.AddMinutes(12), default);
+        Check(client.Calls == calls && monitor.Current.PlaybackStale && monitor.Current.Connection == "AppClosed",
+            "Closing Spotify stops account checks even when the previously selected output remains open.");
+        app.Ids = [3];
+        ownsPlayback = false;
+        await monitor.PollAsync(now.AddMinutes(13), default);
+        Check(client.Calls == calls && monitor.Current.ProcessIds.SequenceEqual([3]),
+            "An app restart is detected locally without an account check.");
+        options = options with { Enabled = false };
+        ownsPlayback = true;
+        await monitor.PollAsync(now.AddMinutes(14), default);
         Check(client.Calls == calls && monitor.Current.Connection == "Disabled" && monitor.Current.Playback.Title is null,
             "Disabling monitoring stops polling and clears stale metadata without closing Spotify.");
-        options = options with { Enabled = true, StartMinimized = false }; client.Failure = new SpotifyApiException("forbidden", HttpStatusCode.Forbidden);
-        await monitor.PollAsync(now.AddMinutes(13), default);
-        Check(monitor.Current.Connection == "AuthorizationRequired" && monitor.Current.NextCheckUtc >= now.AddMinutes(18), "Revoked or unavailable authorization backs off without a login prompt.");
+        options = options with { Enabled = true }; client.Failure = new SpotifyApiException("forbidden", HttpStatusCode.Forbidden);
+        await monitor.PollAsync(now.AddMinutes(15), default);
+        Check(monitor.Current.Connection == "AuthorizationRequired" && monitor.Current.NextCheckUtc >= now.AddMinutes(30),
+            "Revoked or unavailable authorization backs off for at least fifteen minutes.");
         client.Failure = new OperationCanceledException();
         using var cancelled = new CancellationTokenSource(); cancelled.Cancel();
-        try { await monitor.PollAsync(now.AddMinutes(20), cancelled.Token); throw new Exception("Cancellation ignored."); }
+        try { await monitor.PollAsync(now.AddMinutes(31), cancelled.Token); throw new Exception("Cancellation ignored."); }
         catch (OperationCanceledException) { Check(true, "Monitoring honors shutdown cancellation."); }
     }
 
     internal static async Task Live()
     {
-        await using var monitor = new SpotifyMonitor(() => new() { StartMinimized = false });
-        await monitor.PollAsync(DateTimeOffset.UtcNow, default);
-        Console.WriteLine(JsonSerializer.Serialize(monitor.Current));
-        Check(monitor.Current.Connection == "Connected", "Live Spotify account playback lookup succeeded without changing playback or showing UI.");
+        using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(8) };
+        var client = new SpotifyPlaybackClient(http, new(SpotifyAuthorizationStore.DefaultPath));
+        var playback = await client.ReadAsync(default);
+        Console.WriteLine(JsonSerializer.Serialize(playback));
+        Check(playback is not null, "Live Spotify account playback lookup succeeded without changing playback or showing UI.");
     }
 
     private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
@@ -585,9 +594,7 @@ internal static class SpotifyChecks
     private sealed class Application : ISpotifyApplication
     {
         internal int[] Ids = [];
-        internal int Starts;
         public int[] ProcessIds() => Ids;
-        public void StartMinimized(SpotifyOptions options) => Starts++;
     }
     private sealed class BlockingClient : ISpotifyPlaybackClient
     {

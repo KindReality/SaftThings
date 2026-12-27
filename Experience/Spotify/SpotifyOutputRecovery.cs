@@ -6,15 +6,16 @@ internal sealed class SpotifyOutputRecovery(string host)
 {
     private LiveTrack? _recording;
     private DateTimeOffset _observedAfter, _retryAfter;
-    private bool _active;
+    private volatile bool _active;
+    internal bool Active => _active;
 
     internal void Start(SpotifyPlayback player, DateTimeOffset now)
     {
         Stop();
         if (!IsLocal(player)) return;
-        _active = true;
         _observedAfter = now;
         Remember(player);
+        _active = true;
     }
 
     internal void Stop()

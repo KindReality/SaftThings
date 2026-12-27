@@ -10,7 +10,6 @@ namespace Experience;
 internal interface ISpotifyApplication
 {
     int[] ProcessIds();
-    void StartMinimized(SpotifyOptions options);
 }
 
 internal sealed record SpotifyLocalTrack(string Title, string Artist);
@@ -32,8 +31,6 @@ internal sealed class SpotifyApplication : ISpotifyApplication
         }
         return ids.Order().ToArray();
     }
-
-    public void StartMinimized(SpotifyOptions options) => Start(options, ProcessWindowStyle.Minimized);
 
     internal static void OpenPlaylist(string? id)
     {

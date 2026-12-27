@@ -10,6 +10,7 @@ namespace Experience;
 internal sealed class SpotifyMonitor : IAsyncDisposable
 {
     private readonly Func<SpotifyOptions> _options;
+    private readonly Func<bool> _shouldObservePlayback;
     private readonly ISpotifyPlaybackClient _client;
     private readonly ISpotifyApplication _application;
     private readonly Action<string, object> _report;
@@ -17,14 +18,15 @@ internal sealed class SpotifyMonitor : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private Task? _worker;
     private volatile SpotifyMonitorStatus _current = new();
-    private DateTimeOffset _nextPoll, _nextStart;
+    private DateTimeOffset _nextPoll;
     private int _failures;
     private string? _applicationWarning, _connectionWarning;
     internal SpotifyMonitorStatus Current => _current;
 
-    internal SpotifyMonitor(Func<SpotifyOptions> options)
+    internal SpotifyMonitor(Func<SpotifyOptions> options, Func<bool> shouldObservePlayback)
     {
         _options = options;
+        _shouldObservePlayback = shouldObservePlayback;
         _http = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(8) };
         _client = new SpotifyPlaybackClient(_http, new(SpotifyAuthorizationStore.DefaultPath));
         _application = new SpotifyApplication();
@@ -35,8 +37,15 @@ internal sealed class SpotifyMonitor : IAsyncDisposable
         };
     }
 
-    internal SpotifyMonitor(Func<SpotifyOptions> options, ISpotifyPlaybackClient client, ISpotifyApplication application, Action<string, object> report)
-    { _options = options; _client = client; _application = application; _report = report; }
+    internal SpotifyMonitor(Func<SpotifyOptions> options, Func<bool> shouldObservePlayback,
+        ISpotifyPlaybackClient client, ISpotifyApplication application, Action<string, object> report)
+    {
+        _options = options;
+        _shouldObservePlayback = shouldObservePlayback;
+        _client = client;
+        _application = application;
+        _report = report;
+    }
 
     internal void Start() => _worker ??= Task.Run(RunAsync);
 
@@ -63,24 +72,29 @@ internal sealed class SpotifyMonitor : IAsyncDisposable
             _nextPoll = default; _failures = 0; _applicationWarning = _connectionWarning = null;
             return;
         }
-        _current = _current with { Enabled = true };
+        int[] ids = [];
         try
         {
-            var ids = _application.ProcessIds();
-            if (!_current.ProcessIds.SequenceEqual(ids))
-                _report("SpotifyApplicationChanged", new { Running = ids.Length != 0, ProcessIds = ids });
-            _current = _current with { ApplicationRunning = ids.Length != 0, ProcessIds = ids };
-            if (ids.Length == 0 && options.StartMinimized && now >= _nextStart)
-            {
-                _nextStart = now.AddSeconds(30);
-                _application.StartMinimized(options);
-                _report("SpotifyApplicationStartRequested", new { Minimized = true });
-            }
+            ids = _application.ProcessIds();
             _applicationWarning = null;
         }
         catch (Exception ex)
         {
             Warn("SpotifyApplicationMonitorFailed", ex.GetType().Name);
+        }
+        var running = ids.Length != 0;
+        if (!_current.ProcessIds.SequenceEqual(ids))
+            _report("SpotifyApplicationChanged", new { Running = running, ProcessIds = ids });
+        _current = _current with { Enabled = true, ApplicationRunning = running, ProcessIds = ids };
+        if (!running || !_shouldObservePlayback())
+        {
+            _current = _current with
+            {
+                Connection = running ? "Idle" : "AppClosed",
+                Playback = SpotifyPlayback.Empty, PlaybackStale = true,
+                LastSuccessUtc = null, NextCheckUtc = null
+            };
+            return;
         }
         if (now < _nextPoll) return;
         var started = Stopwatch.GetTimestamp();
@@ -96,7 +110,13 @@ internal sealed class SpotifyMonitor : IAsyncDisposable
             _failures = 0;
             _connectionWarning = null;
             var completed = now + Stopwatch.GetElapsedTime(started);
-            _nextPoll = completed.AddSeconds(playback is null ? Math.Max(60, options.PollIntervalSeconds) : options.PollIntervalSeconds);
+            var interval = playback switch
+            {
+                null => 900,
+                { Playing: true } => options.PollIntervalSeconds,
+                _ => 60
+            };
+            _nextPoll = completed.AddSeconds(Math.Max(interval, options.PollIntervalSeconds));
             _current = _current with
             {
                 Connection = connection, Playback = playback ?? SpotifyPlayback.Empty, PlaybackStale = playback is null,
@@ -107,12 +127,15 @@ internal sealed class SpotifyMonitor : IAsyncDisposable
         catch (Exception ex)
         {
             _failures = Math.Min(_failures + 1, 8);
-            var delay = TimeSpan.FromSeconds(Math.Min(900, Math.Max(30, options.PollIntervalSeconds) * Math.Pow(2, _failures - 1)));
+            var delay = TimeSpan.FromSeconds(Math.Max(options.PollIntervalSeconds, Math.Min(900, 120 * Math.Pow(2, _failures - 1))));
             var connection = "Unavailable";
             if (ex is SpotifyApiException api)
             {
                 if (api.Status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.BadRequest)
-                { connection = "AuthorizationRequired"; delay = TimeSpan.FromMinutes(5); }
+                {
+                    connection = "AuthorizationRequired";
+                    delay = TimeSpan.FromSeconds(Math.Max(900, options.PollIntervalSeconds));
+                }
                 if (api.Status == HttpStatusCode.TooManyRequests)
                 {
                     connection = "RateLimited";

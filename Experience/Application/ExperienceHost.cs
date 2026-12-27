@@ -441,7 +441,9 @@ internal sealed partial class ExperienceHost : IAsyncDisposable
         _displays.CloseRequested += () => CloseRequested?.Invoke();
         _announcements = new(() => _options);
         _priorityEvents = new(() => _options);
-        _spotify = new(() => _options.Spotify);
+        // Nexus already observes Live playback. The desktop observer supports
+        // recovery of a separately selected Spotify output.
+        _spotify = new(() => _options.Spotify, () => _spotifyOutputRecovery.Active && _liveItemId is null);
         _externalDevices = new(ReportExternalDevice);
         _youtube = new(() => _options, _displays.SetYouTubeMask, _displays.SuppressBackgroundSourceAsync, ReportYouTube,
             _priorityEvents.Report, playbackFailed: ReportSpotifyAmbientFailure, liveVideoVisibility: SetLiveVideoVisibilityAsync,
