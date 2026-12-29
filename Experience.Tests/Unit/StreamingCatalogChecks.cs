@@ -6,6 +6,15 @@ internal static class StreamingCatalogChecks
 {
     internal static void Run()
     {
+        Check(BroadcastTvPlayer.ChannelUri("4.1").AbsoluteUri == "http://hdhomerun.local:5004/auto/v4.1",
+            "TV channel numbers resolve to the configured local tuner.");
+        foreach (var invalid in new[] { "4", "4.1?x=1", "https://example.com", "4.1/../", "4.1\n" })
+        {
+            try { BroadcastTvPlayer.ChannelUri(invalid); throw new Exception("Invalid TV channel was accepted."); }
+            catch (ArgumentException) { }
+        }
+        using (var decoder = new LibVLCSharp.Shared.LibVLC()) { }
+        Console.WriteLine("PASS The packaged broadcast video decoder loads without contacting the tuner.");
         var root = Path.Combine(Path.GetTempPath(), "StreamingCatalogChecks-" + Guid.NewGuid().ToString("N"));
         var deployment = Path.Combine(root, "Deployment");
         var local = Path.Combine(root, "AppData");

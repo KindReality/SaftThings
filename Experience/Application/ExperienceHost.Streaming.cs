@@ -211,7 +211,12 @@ internal sealed partial class ExperienceHost
                 var action = message.Body.TryGetProperty("action", out var command) ? command.GetString() ?? "" : "";
                 var spotifyVolume = action is "spotify_volume_down" or "spotify_mute" or "spotify_volume_up";
                 var antennaCommand = action is "antenna_stop" or "antenna_volume_down" or "antenna_mute" or "antenna_volume_up";
+                var tvCommand = action is "broadcast_tv_stop" or "broadcast_tv_volume_down" or "broadcast_tv_mute" or "broadcast_tv_volume_up";
                 var providerId = message.Body.TryGetProperty("providerId", out var requestedProvider) ? requestedProvider.GetString() : null;
+                var broadcastTv = providerId == BroadcastTvPlayer.ProviderId;
+                if (tvCommand && !broadcastTv) throw new ArgumentException("This command requires broadcast TV.");
+                if (broadcastTv && action != "status" && IsLivePresentationHost && _liveItemId is not null)
+                    throw new InvalidOperationException("Computer Beta is being used by Live.");
                 if ((antennaCommand || providerId == CaptureStreamingBrowser.ProviderId) &&
                     !string.Equals(_options.EffectiveDeviceName, "BETA", StringComparison.OrdinalIgnoreCase))
                     throw new ArgumentException("Antenna capture is configured on Beta only.");
@@ -219,9 +224,9 @@ internal sealed partial class ExperienceHost
                     throw new ArgumentException("This command requires Antenna.");
                 var library = action is "spotify_library" or "spotify_search" or "spotify_tracks" or "spotify_recent";
                 var changePlayback = action is "spotify_seek" or "spotify_shuffle" or "spotify_repeat" or "spotify_queue" or "playlist";
-                if(!antennaCommand && !spotifyVolume && !library && !changePlayback && action is not ("spotify_ambient" or "spotify_visual" or "select" or "stop" or "status" or "play" or "pause" or "next" or "previous" or "spotify_status" or "spotify_transfer" or "spotify_reload" or "spotify_toggle_view"))throw new ArgumentException("Unknown streaming action.");
+                if(!antennaCommand && !tvCommand && !spotifyVolume && !library && !changePlayback && action is not ("spotify_ambient" or "spotify_visual" or "select" or "stop" or "status" or "play" or "pause" or "next" or "previous" or "spotify_status" or "spotify_transfer" or "spotify_reload" or "spotify_toggle_view"))throw new ArgumentException("Unknown streaming action.");
                 if (action is "select" or "stop") await InterruptLiveAsync(token);
-                if (antennaCommand || action is "select" or "stop" or "spotify_transfer")
+                if (antennaCommand || tvCommand || action is "select" or "stop" or "spotify_transfer")
                 {
                     await _spotifyViewGate.WaitAsync(token);
                     holdsViewGate = true;
@@ -232,13 +237,17 @@ internal sealed partial class ExperienceHost
                 {
                     display = catalog.Display(_options, System.Windows.Forms.Screen.AllScreens.Select(s => s.DeviceName).ToArray());
                 }
-                catch (InvalidOperationException) when (providerId == CaptureStreamingBrowser.ProviderId &&
-                    action is "status" or "antenna_stop")
+                catch (InvalidOperationException) when ((providerId == CaptureStreamingBrowser.ProviderId || broadcastTv) &&
+                    action is "status" or "antenna_stop" or "broadcast_tv_stop")
                 {
                     // Readback and release remain useful when the configured monitor is disconnected.
                 }
-                _streaming ??= new(provider => provider.Id == CaptureStreamingBrowser.ProviderId
-                    ? new CaptureStreamingBrowser(_options.Capture) : new StreamingBrowser());
+                _streaming ??= new(provider => provider.Id switch
+                {
+                    CaptureStreamingBrowser.ProviderId => new CaptureStreamingBrowser(_options.Capture),
+                    BroadcastTvPlayer.ProviderId => new BroadcastTvPlayer(),
+                    _ => new StreamingBrowser()
+                });
                 if(!_streamingTickAttached){_audioPoll.Tick+=StreamingTick;_streamingTickAttached=true;}
                 if (action is "select" or "stop" && _spotifySessionDisplay is { } spotifyDisplay)
                 {
@@ -249,9 +258,14 @@ internal sealed partial class ExperienceHost
                     _spotifyOutputRecovery.Stop();
                     if (display is null) throw new InvalidOperationException("Streaming display is unavailable.");
                     if(_standby)throw new InvalidOperationException("Experience is in standby.");
-                    var selected = providerId == CaptureStreamingBrowser.ProviderId
-                        ? new StreamingProvider(CaptureStreamingBrowser.ProviderId, "Antenna", "")
-                        : catalog.Provider(providerId ?? "");
+                    var selected = providerId switch
+                    {
+                        CaptureStreamingBrowser.ProviderId => new StreamingProvider(CaptureStreamingBrowser.ProviderId, "Antenna", ""),
+                        BroadcastTvPlayer.ProviderId => new StreamingProvider(BroadcastTvPlayer.ProviderId, "TV",
+                            message.Body.TryGetProperty("value", out var channel) ? channel.GetString() ?? "" : ""),
+                        _ => catalog.Provider(providerId ?? "")
+                    };
+                    if (broadcastTv) _ = BroadcastTvPlayer.ChannelUri(selected.Url);
                     var surface=_displays.Select(display)??throw new InvalidOperationException("Streaming display window is unavailable.");
                     if (selected.Id == "spotify")
                     {
@@ -288,6 +302,15 @@ internal sealed partial class ExperienceHost
                     if (action != "antenna_stop" && _standby) throw new InvalidOperationException("Experience is in standby.");
                     await _streaming.AntennaCommandAsync(action, token);
                     if (action == "antenna_stop" && wasAntenna && display is not null)
+                        await _displays.SuppressBackgroundSourceAsync(display, false, token);
+                    state = StreamingSelection();
+                }
+                else if (tvCommand)
+                {
+                    var wasTv = _streaming.State.ActiveProviderId == BroadcastTvPlayer.ProviderId;
+                    if (action != "broadcast_tv_stop" && _standby) throw new InvalidOperationException("Experience is in standby.");
+                    await _streaming.BroadcastTvCommandAsync(action, token);
+                    if (action == "broadcast_tv_stop" && wasTv && display is not null)
                         await _displays.SuppressBackgroundSourceAsync(display, false, token);
                     state = StreamingSelection();
                 }
@@ -374,6 +397,7 @@ internal sealed partial class ExperienceHost
                 activeProviderId=state?.ActiveProviderId,retainedProviderIds=state?.RetainedProviderIds??[],
                 windowReady=state?.WindowReady??false,displayName=display,reason,
                 antennaControls = state?.Antenna is { } antenna ? new { volume = antenna.Volume, muted = antenna.Muted } : null,
+                broadcastTv = state?.BroadcastTv is { } tv ? new { channel = tv.Channel, volume = tv.Volume, muted = tv.Muted } : null,
                 spotifyVisual = _spotifyVisual,
                 spotifyInFront = _spotifySessionDisplay is not null && _spotifyInFront,
                 spotifyLibrary = spotifyLibrary is null ? null : new

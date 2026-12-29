@@ -23,6 +23,7 @@ Run `Setup-Primary.cmd` locally once on the primary, from the repository after b
 
 - Source: existing repository, outside OneDrive.
 - Preview packages: `artifacts\preview`, excluded from Git.
+- Broadcast TV uses the dynamically loaded x64 VideoLAN LibVLC runtime and LibVLCSharp, under LGPL 2.1 or later. The matching sources and licenses are available from the [VideoLAN VLC](https://code.videolan.org/videolan/vlc/-/tree/3.0.24) and [LibVLCSharp](https://code.videolan.org/videolan/LibVLCSharp) projects.
 - Published package/configuration backups: `%PROGRAMDATA%\SaftThings\Deployment`, exposed as `\\<PrimaryName>\SaftThings`.
 - Installed binaries: `%LOCALAPPDATA%\Programs\SaftThings\Controller` and `Experience`.
 - Durable local state: `%LOCALAPPDATA%\SaftThings` (Configuration, Packages, Launcher, Logs, Controller\Media, Experience\Media).

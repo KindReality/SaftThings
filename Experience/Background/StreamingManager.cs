@@ -1,6 +1,7 @@
 namespace Experience;
 
-internal sealed record StreamingState(string? ActiveProviderId,string[] RetainedProviderIds,bool WindowReady, AntennaControls? Antenna = null);
+internal sealed record StreamingState(string? ActiveProviderId,string[] RetainedProviderIds,bool WindowReady,
+    AntennaControls? Antenna = null, BroadcastTvControls? BroadcastTv = null);
 
 // Dispatcher-owned and serialized: park the previous provider before showing another.
 internal sealed class StreamingManager(Func<StreamingProvider,IStreamingBrowser>? create=null):IAsyncDisposable
@@ -12,14 +13,20 @@ internal sealed class StreamingManager(Func<StreamingProvider,IStreamingBrowser>
     private bool _disposed;
     internal StreamingState State=>new(_active,_pages.Where(p=>!p.Value.HasExited).Select(p=>p.Key).ToArray(),
         _active is not null&&_pages.TryGetValue(_active,out var browser)&&!browser.HasExited,
-        _active == CaptureStreamingBrowser.ProviderId && _pages.TryGetValue(_active, out var capture) && capture is CaptureStreamingBrowser antenna ? antenna.Controls : null);
+        _active == CaptureStreamingBrowser.ProviderId && _pages.TryGetValue(_active, out var capture) && capture is CaptureStreamingBrowser antenna ? antenna.Controls : null,
+        _active == BroadcastTvPlayer.ProviderId && _pages.TryGetValue(_active, out var network) && network is BroadcastTvPlayer tv ? tv.Controls : null);
     internal async Task<StreamingState> SelectAsync(StreamingProvider provider,IBackgroundSurface surface,Func<bool> expired,CancellationToken token)
     {
         await _gate.WaitAsync(token);
         try{
             if(_disposed||expired())throw new InvalidOperationException("Streaming request expired.");
             if(!surface.Available)throw new InvalidOperationException("Streaming display is unavailable.");
-            if(_active==provider.Id&&_pages.TryGetValue(provider.Id,out var current)&&!current.HasExited){current.Place(surface);return State;}
+            if (_active == provider.Id && _pages.TryGetValue(provider.Id, out var current) && !current.HasExited)
+            {
+                if (current is BroadcastTvPlayer tv) await tv.TuneAsync(provider.Url, surface, token);
+                current.Place(surface);
+                return State;
+            }
             await ParkActive(token);
             if(expired())throw new InvalidOperationException("Streaming request expired.");
             if(_pages.TryGetValue(provider.Id,out var stale)&&stale.HasExited){_pages.Remove(provider.Id);await stale.DisposeAsync();}
@@ -37,7 +44,15 @@ internal sealed class StreamingManager(Func<StreamingProvider,IStreamingBrowser>
         if(_active is not { } id)return;
         _active=null;_surface=null;
         if(!_pages.TryGetValue(id,out var page))return;
-        try{await page.ParkAsync(token);}
+        try
+        {
+            if (page is BroadcastTvPlayer)
+            {
+                _pages.Remove(id);
+                await page.DisposeAsync();
+            }
+            else await page.ParkAsync(token);
+        }
         catch{_pages.Remove(id);await page.DisposeAsync();throw;}
     }
     internal async Task StopAsync(CancellationToken token, string? display = null)
@@ -65,6 +80,26 @@ internal sealed class StreamingManager(Func<StreamingProvider,IStreamingBrowser>
                     page is not CaptureStreamingBrowser antenna)
                     throw new InvalidOperationException("Select Antenna first.");
                 antenna.AdjustVolume(action);
+            }
+            return State;
+        }
+        finally { _gate.Release(); }
+    }
+    internal async Task<StreamingState> BroadcastTvCommandAsync(string action, CancellationToken token)
+    {
+        await _gate.WaitAsync(token);
+        try
+        {
+            if (action == "broadcast_tv_stop")
+            {
+                if (_active == BroadcastTvPlayer.ProviderId) await ParkActive(token);
+            }
+            else
+            {
+                if (_active != BroadcastTvPlayer.ProviderId || !_pages.TryGetValue(_active, out var page) ||
+                    page is not BroadcastTvPlayer tv)
+                    throw new InvalidOperationException("Select TV first.");
+                tv.AdjustVolume(action);
             }
             return State;
         }
