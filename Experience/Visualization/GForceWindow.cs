@@ -31,6 +31,7 @@ internal static class GForceWindow
         return System.Drawing.Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
     }
     internal static void ShowWithoutActivation(nint window) => ShowWindowAsync(window, 4);
+    internal static bool Visible(nint window) => IsWindowVisible(window);
     internal static void Hide(int pid) => EnumWindows((h, _) => { GetWindowThreadProcessId(h, out var p); if (p == (uint)pid) ShowWindowAsync(h, 0); return true; }, 0);
     internal static bool EnterFullscreen(nint window)
     {

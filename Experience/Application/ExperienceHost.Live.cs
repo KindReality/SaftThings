@@ -552,25 +552,27 @@ internal sealed partial class ExperienceHost
         // Keep the current Spotify presentation across songs. If the previous song
         // has a video, unpark its existing visualization before closing the browser.
         if (_liveDisplay is { } retained && _spotifySessionDisplay == retained &&
-            _spotifyApplication.ProcessIds().Length > 0 && (_liveProvider == "spotify" && !_youtube.Active(retained) && LiveSpotifyViewReady(retained) ||
+            _spotifyApplication.ProcessIds().Length > 0 && (!_youtube.Active(retained) && LiveSpotifyViewReady(retained) ||
                 _liveVideoRequest is { } owned && _youtube.Owns(retained, owned)))
         {
+            string? previous;
             await _spotifyViewGate.WaitAsync(token);
             try
             {
-                var previous = _liveVideoRequest;
+                previous = _liveVideoRequest;
                 _liveVideoRequest = null;
                 if (_liveVideoVisible) await RestoreLiveSpotifyViewAsync(retained, token);
                 _liveVisibleVideoRequest = null;
-                if (previous is not null) await _youtube.ReleaseAsync(retained, token, previous);
-                if (_displays.Select(retained) is { } window) await ClearLiveFadeAsync(window, retained, token);
-                _liveItemId = itemId;
-                _liveVideoAttempt = null;
-                _liveVideoFailure = null;
-                LiveSpotifyFallback();
-                return;
             }
             finally { _spotifyViewGate.Release(); }
+            // Browser shutdown can call back into visualization restoration.
+            if (previous is not null) await _youtube.ReleaseAsync(retained, token, previous);
+            if (_displays.Select(retained) is { } window) await ClearLiveFadeAsync(window, retained, token);
+            _liveItemId = itemId;
+            _liveVideoAttempt = null;
+            _liveVideoFailure = null;
+            LiveSpotifyFallback();
+            return;
         }
         await PrepareLivePresentationAsync(itemId, "spotify", async (surface, display) =>
         {
@@ -647,6 +649,8 @@ internal sealed partial class ExperienceHost
         _liveVideoVisible = false;
         if (!_liveSpotifyWindowFallback)
         {
+            _spotifyInFront = false;
+            YieldSpotifyDisplay(null);
             _displays.ShowSpotifyVisualization(display, false);
             if (_displays.SpotifyVisualizationReady(display)) return;
         }

@@ -11,25 +11,34 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
 {
     private readonly Dictionary<string, MainWindow> _windows = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _youtubeMasks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _spotifyVisualizationMasks = new(StringComparer.OrdinalIgnoreCase);
 
     internal void SetYouTubeMask(string display, bool visible)
     {
-        if (!(visible ? _youtubeMasks.Add(display) : _youtubeMasks.Remove(display))) return;
+        SetBackgroundMask(_youtubeMasks, display, visible);
+    }
+
+    private void SetBackgroundMask(HashSet<string> owners, string display, bool visible)
+    {
+        var masked = HasBackgroundMask(display);
+        if (!(visible ? owners.Add(display) : owners.Remove(display)) || masked == HasBackgroundMask(display)) return;
         if (!_windows.TryGetValue(display, out var window)) return;
         window.UpdateOptions(DisplayOptions(display));
         window.RefreshDisplay();
     }
 
+    private bool HasBackgroundMask(string display) => _youtubeMasks.Contains(display) || _spotifyVisualizationMasks.Contains(display);
+
     private ExperienceOptions DisplayOptions(string display)
     {
-        if (!_youtubeMasks.Contains(display)) return _options;
+        if (!HasBackgroundMask(display)) return _options;
         var backgroundKey = DisplayBackground.KeyFor(display, _options) ?? display;
         var backgrounds = new Dictionary<string, DisplayBackgroundOptions>(_options.DisplayBackgrounds, StringComparer.OrdinalIgnoreCase)
             { [backgroundKey] = new() { IsTransparent = true } };
         var screens = new Dictionary<string, List<ScreenOptions>>(_options.DisplayScreens, StringComparer.OrdinalIgnoreCase);
         var current = _options.ScreensFor(display);
         if (!current.Any(screen => screen.IsBackgroundMask))
-            screens[display] = [new() { Id = "runtime-youtube-mask", Type = "background" }, .. current];
+            screens[display] = [new() { Id = "runtime-external-background-mask", Type = "background" }, .. current];
         return _options with { DisplayBackgrounds = backgrounds, DisplayScreens = screens };
     }
     private MainWindow[] _healthWindows = [];
@@ -247,6 +256,8 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
         foreach (var window in _windows.Values)
             window.RefreshDisplay();
         _visualizations.Refresh(_options, _windows.Values);
+        foreach (var display in _windows.Keys)
+            SetBackgroundMask(_spotifyVisualizationMasks, display, _visualizations.SpotifyVisible(display));
         _captures.Refresh(_options, _windows.Values);
         _homeAssistant.Refresh(_options, _windows.Values);
         _textDisplay.Refresh(screens);

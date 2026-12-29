@@ -56,6 +56,10 @@ internal sealed class VisualizationManager : IAsyncDisposable
         return Task.CompletedTask;
     }
     internal bool Ready(string display) => _instances.TryGetValue(display, out var state) && state.Owner is not null && state.Fullscreen != 0;
+    internal bool SpotifyVisible(string display) => !_standby && !SpotifyInFront && !_externalBackgrounds.Contains(display) &&
+        string.Equals(SpotifyDisplay, display, StringComparison.OrdinalIgnoreCase) &&
+        _instances.TryGetValue(display, out var state) && state.Owner is not null &&
+        state.Fullscreen != 0 && GForceWindow.Visible(state.Fullscreen);
     private readonly AsyncTaskScope _tasks = new("Visualizations");
     private bool _standby;
     private DateTimeOffset _standbyAt;
@@ -190,6 +194,9 @@ internal sealed class VisualizationManager : IAsyncDisposable
                         GForceWindow.PlaceBorderless(visualizer, display.Bounds);
                     if (GForceWindow.Find(process.Id, GForceWindow.MainClass) == 0)
                         GForceWindow.ShowWithoutActivation(visualizer);
+                    // Keep the owned player immediately below the Experience
+                    // surface, like a configured visualization or background.
+                    GForceWindow.Behind(visualizer, window.Handle);
                     if (state.Fullscreen == 0)
                         Telemetry.Info("SpotifyVisualizationReady", new { window.DisplayName, ProcessId = process.Id });
                     state.Fullscreen = visualizer;

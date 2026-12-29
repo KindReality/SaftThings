@@ -265,11 +265,6 @@ internal sealed class YouTubeManager(
     {
         using var restore = CancellationTokenSource.CreateLinkedTokenSource(token);
         restore.CancelAfter(TimeSpan.FromSeconds(5));
-        if (slot.Mask)
-        {
-            setMask(slot.Surface.DisplayName, false);
-            slot.Mask = false;
-        }
         try
         {
             if (IsLive(request) && liveVideoVisibility is not null)
@@ -279,7 +274,17 @@ internal sealed class YouTubeManager(
         }
         catch (Exception error) when (!token.IsCancellationRequested)
         { Telemetry.Error("YouTubeBackgroundRecoveryFailed", error, new { slot.Surface.DisplayName }, request.RequestId); }
-        finally { slot.Suppressed = false; }
+        finally
+        {
+            slot.Suppressed = false;
+            // Leave the surface transparent until the owned replacement has
+            // had a chance to take the background position.
+            if (slot.Mask)
+            {
+                setMask(slot.Surface.DisplayName, false);
+                slot.Mask = false;
+            }
+        }
     }
 
     private static async Task DisposeActiveAsync(Slot slot)
