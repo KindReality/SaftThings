@@ -183,6 +183,23 @@ internal static class BackgroundChecks
         await Until(() => reports.Contains(("interactive-fallback", "youtube.playing")));
         Check(players[11].Places == 1 && !players[11].Muted && players[9].Disposed,
             "After Spotify releases audio, the interactive watch page owns the video and audio.");
+        players[11].Interactive = true;
+        Check(manager.FocusInteractive(surface.DisplayName) && players[11].Focuses == 1,
+            "Switching to Experience focuses its interactive player.");
+        manager.SetStandby(true);
+        Check(!manager.FocusInteractive(surface.DisplayName) && players[11].Focuses == 1,
+            "A switch request does not raise a browser during standby.");
+        manager.SetStandby(false);
+        Check(manager.FocusInteractive(surface.DisplayName) && players[11].Focuses == 2,
+            "Switching after standby returns to the existing player.");
+
+        var repeat = fallback with { RequestId = "interactive-repeat" };
+        manager.Handle(surface, repeat);
+        await Until(() => players.Count == 13);
+        Check(players[12].Watch && players[12].Request.Mute,
+            "A previously refused Live embed starts directly on the normal watch page.");
+        players[12].Playing.TrySetResult();
+        await Until(() => reports.Contains(("interactive-repeat", "youtube.playing")));
     }
     private sealed class Surface : IBackgroundSurface
     {
@@ -193,13 +210,20 @@ internal static class BackgroundChecks
     {
         internal readonly TaskCompletionSource Playing = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal bool Disposed, Standby, Paused, Muted; internal double Volume; internal int Restarts, Places; internal string CurrentStatus = "Playing";
-        internal required ExperienceRequest Request; internal bool Watch; internal Rectangle Staged;
+        internal required ExperienceRequest Request; internal bool Watch, Interactive; internal Rectangle Staged;
+        internal int Focuses;
         public string Status => CurrentStatus; public bool HasExited => Disposed;
         public Task WaitPlayingAsync(CancellationToken token) => Playing.Task.WaitAsync(token);
         public void Stage(Rectangle bounds) => Staged = bounds;
         public void Place(Rectangle bounds, nint experience) { if (Playing.Task.IsCompletedSuccessfully) Places++; }
         public void Update(bool loop, bool mute, double volume) { Volume = volume; Muted = mute; }
         public void SetStandby(bool standby) => Standby = standby;
+        public bool FocusInteractive()
+        {
+            if (!Interactive || Standby || Disposed) return false;
+            Focuses++;
+            return true;
+        }
         public void SetPaused(bool paused) => Paused = paused;
         public void Restart() { Restarts++; Paused = false; }
         public ValueTask DisposeAsync() { Disposed = true; return ValueTask.CompletedTask; }

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -98,6 +99,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
     private sealed record Settings(bool Loop, bool Paused, bool Mute, double Volume, long Restart = 0);
     private readonly BackgroundBrowser _browser;
     private readonly bool _interactive;
+    private readonly string _profile;
     private readonly CancellationTokenSource _stop = new();
     private readonly TaskCompletionSource _playing = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task _worker;
@@ -133,15 +135,15 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
             ? Path.Combine(ApplicationPaths.DataRoot(), "YouTube", "BrowserProfiles")
             : Path.GetFullPath(Environment.ExpandEnvironmentVariables(options.BrowserProfileDirectory));
         var name = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(display.ToUpperInvariant())))[..16];
-        var profile = Path.Combine(root, name + (bank == 0 ? "-watch" : "-watch-staging"));
+        _profile = Path.Combine(root, name + (bank == 0 ? "-watch" : "-watch-staging"));
         string[] arguments = ["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
             "--disable-renderer-backgrounding", "--disable-background-timer-throttling"];
-        _browser = new(options.ExecutablePath, profile, "about:blank", BackgroundBrowserControl.RemoveStalePort,
+        _browser = new(options.ExecutablePath, _profile, "about:blank", BackgroundBrowserControl.RemoveStalePort,
             arguments, startParked: true);
         // The manager also has its own readiness timeout. Complete our diagnostic
         // first, leaving time for the manager to report the classified failure.
         var readySeconds = Math.Max(0.25, options.ReadyTimeoutSeconds - 0.25);
-        _worker = Task.Run(() => MonitorAsync(profile, video.Id, request.RequestId, readySeconds, request.StartPositionMs, _stop.Token));
+        _worker = Task.Run(() => MonitorAsync(_profile, video.Id, request.RequestId, readySeconds, request.StartPositionMs, _stop.Token));
     }
 
     public Task WaitPlayingAsync(CancellationToken cancellation) => _playing.Task.WaitAsync(cancellation);
@@ -172,10 +174,16 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
         {
             if (!_ready || _disposed || _standby || _failed) return;
             if ((_interactive || _nativeFullscreen) && _placement == (bounds, experience)) return;
-            _browser.Place(bounds, _interactive ? 0 : experience);
+            if (!_browser.Place(bounds, _interactive ? 0 : experience)) return;
             _placement = (bounds, experience);
             _revealed = true;
         }
+    }
+
+    public bool FocusInteractive()
+    {
+        lock (_visibility)
+            return _interactive && _revealed && !_disposed && !_failed && _browser.Focus();
     }
 
     private bool ParkBeforeReveal(bool positionWindow = false)
@@ -218,6 +226,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
             long restart = 0;
             Settings? applied = null;
             bool? appliedPause = null;
+            TimeSpan? missingSampleSince = null;
             TimeSpan? fullscreenButtonPressed = null;
             bool fullscreenFocusRequested = false, playerFullscreenRequested = false, nativeFullscreenConfirmed = false;
             while (true)
@@ -257,13 +266,14 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
                         !result.RootElement.GetProperty("result").TryGetProperty("value", out var value)
                         ? null : value.Deserialize<YouTubeWatchSample>(SampleJson);
                 }
-                catch (InvalidOperationException) when (!playback.Ready && watch.Elapsed.TotalSeconds < readySeconds)
+                catch (InvalidOperationException)
                 {
                     sample = null; // The page's JavaScript context may be changing during navigation.
                 }
                 ParkBeforeReveal();
                 if (sample is not null)
                 {
+                    missingSampleSince = null;
                     lastSample = sample;
                     if (sample.FullscreenRequest == "button") fullscreenButtonPressed = watch.Elapsed;
                     if (sample.FullscreenRequest == "player") playerFullscreenRequested = true;
@@ -292,7 +302,12 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
                         _playing.TrySetResult();
                     }
                 }
-                else if (playback.Ready) throw new YouTubeWatchException("YouTube watch playback could no longer be verified.");
+                else if (playback.Ready)
+                {
+                    missingSampleSince ??= watch.Elapsed;
+                    if (watch.Elapsed - missingSampleSince >= TimeSpan.FromSeconds(3))
+                        throw new YouTubeWatchException("YouTube watch playback could no longer be verified.");
+                }
                 await Task.Delay(250, playback.Ready ? token : startupToken);
             }
         }
@@ -441,8 +456,27 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
         catch (TimeoutException) { } // Browser ownership will close its control channel below.
         finally
         {
-            try { await _browser.DisposeAsync(); }
-            finally { _stop.Dispose(); }
+            try
+            {
+                if (!_browser.HasExited)
+                {
+                    using var close = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    try
+                    {
+                        await BackgroundBrowserControl.RequestCloseAsync(_profile, close.Token);
+                        await _browser.WaitForExitAsync(close.Token);
+                    }
+                    catch (Exception error) when (error is IOException or WebSocketException or OperationCanceledException)
+                    {
+                        // Native window close remains available if Chromium lost its control channel.
+                    }
+                }
+            }
+            finally
+            {
+                try { await _browser.DisposeAsync(); }
+                finally { _stop.Dispose(); }
+            }
         }
     }
 }

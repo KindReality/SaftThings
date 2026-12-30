@@ -28,6 +28,7 @@ internal interface IYouTubePlayer : IAsyncDisposable
     void SetPaused(bool paused);
     void Restart();
     void SetStandby(bool standby);
+    bool FocusInteractive() => false;
 }
 
 // Owns only its dedicated browser/profile. The browser renders natively beneath

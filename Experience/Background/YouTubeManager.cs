@@ -47,6 +47,7 @@ internal sealed class YouTubeManager(
         internal bool Paused;
     }
     private readonly Dictionary<string, Slot> _slots = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _blockedLiveEmbeds = new(StringComparer.Ordinal);
     private readonly AsyncTaskScope _tasks = new("YouTube backgrounds");
     private bool _stopping, _standby;
     private static bool IsLive(ExperienceRequest request) => request.Source is "NexusLive" or "NexusLiveAudio";
@@ -155,11 +156,14 @@ internal sealed class YouTubeManager(
 
             var playerSettings = live || request.Source == "NexusHA" ? settings.YouTube with
                 { ReadyTimeoutSeconds = Math.Min(20, settings.YouTube.ReadyTimeoutSeconds) } : settings.YouTube;
-            // The owned watch page can confirm an exact pre-reveal cue. Leave ordinary
-            // requests on the existing embed-first path.
-            watchPage = request.StartPositionMs.HasValue;
+            // Remember explicit embed refusals for this Experience session so
+            // replaying the same Live video does not relaunch a doomed embed.
+            var liveAudio = request.Source == "NexusLiveAudio";
+            var videoId = YouTubeVideo.Parse(request.Value).Id;
+            interactive = liveAudio && _blockedLiveEmbeds.Contains(videoId);
+            watchPage = interactive || request.StartPositionMs.HasValue;
             var bank = StagingBank(slot, watchPage);
-            candidate = CreateStagedPlayer(slot, request, playerSettings, watchPage, bank);
+            candidate = CreateStagedPlayer(slot, request, playerSettings, watchPage, bank, interactive);
             try
             {
                 await WaitForPlaybackAsync(candidate, playerSettings, token);
@@ -171,7 +175,12 @@ internal sealed class YouTubeManager(
                 token.ThrowIfCancellationRequested();
                 Telemetry.Info("YouTubeWatchPageRetry", new { slot.Surface.DisplayName, error.Code }, request.RequestId);
                 watchPage = true;
-                interactive = request.Source == "NexusLiveAudio";
+                interactive = liveAudio;
+                if (interactive)
+                {
+                    if (_blockedLiveEmbeds.Count >= 256) _blockedLiveEmbeds.Clear();
+                    _blockedLiveEmbeds.Add(videoId);
+                }
                 bank = StagingBank(slot, watchPage);
                 candidate = CreateStagedPlayer(slot, slot.Request!, playerSettings, watchPage, bank, interactive);
                 await WaitForPlaybackAsync(candidate, playerSettings, token);
@@ -329,6 +338,14 @@ internal sealed class YouTubeManager(
         slot.Ready = slot.Player is not null;
         slot.Paused = slot.PresentedPaused;
         slot.Priority = slot.Presented?.EffectivePriority ?? default;
+    }
+
+    internal bool FocusInteractive(string? display)
+    {
+        if (_stopping || _standby) return false;
+        if (display is not null && _slots.TryGetValue(display, out var selected) &&
+            selected.Surface.Connected && selected.Player?.FocusInteractive() == true) return true;
+        return _slots.Values.Any(slot => slot.Surface.Connected && slot.Player?.FocusInteractive() == true);
     }
 
     internal bool Active(string display) => _slots.TryGetValue(display, out var slot) && slot.Request is not null;

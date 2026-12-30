@@ -60,7 +60,7 @@ internal sealed partial class ExperienceHost : IAsyncDisposable
         {
             var requestedDisplay = _restoreFocusDisplay;
             _restoreFocusDisplay = null;
-            if (!standby && requestedDisplay is not null) _displays.Select(requestedDisplay)?.FocusConfiguration();
+            if (!standby && requestedDisplay is not null) FocusExperience(requestedDisplay);
         }
         else if (!standby) _configurationShortcut.SwitchTo("Controller");
         if (standby) _modeNotice.Hide();
@@ -583,10 +583,12 @@ internal sealed partial class ExperienceHost : IAsyncDisposable
         }
         FocusExperience();
     }
-    internal void FocusExperience()
+    internal void FocusExperience() => FocusExperience(_calibration.SelectedDisplayName);
+
+    private void FocusExperience(string? display)
     {
-        if (_disposed || _standby) return;
-        var window = _displays.Select(_calibration.SelectedDisplayName);
+        if (_disposed || _standby || _youtube.FocusInteractive(display)) return;
+        var window = _displays.Select(display);
         window?.FocusConfiguration();
     }
     private async Task SetSharedConfigurationAsync(bool enabled, CancellationToken token)

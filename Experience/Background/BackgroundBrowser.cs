@@ -94,13 +94,13 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
         var borderless = style & ~(0x00C00000L | 0x00040000L | 0x00800000L);
         if (style != borderless) SetWindowLongPtr(window, -16, (nint)borderless);
     }
-    internal void Place(Rectangle bounds, nint experience)
+    internal bool Place(Rectangle bounds, nint experience)
     {
-        if (_standby) return;
-        var window = Window(); if (window == 0) return;
+        if (_standby) return false;
+        var window = Window(); if (window == 0) return false;
         RemoveFrame(window);
         ShowWindowAsync(window, 4);
-        SetWindowPos(window, experience, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x4030);
+        var placed = SetWindowPos(window, experience, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x4030);
         if (_startParked)
         {
             var extended = GetWindowLongPtr(window, -20).ToInt64();
@@ -110,6 +110,17 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
                 SetWindowLongPtr(window, -20, (nint)(extended & ~0x00080000L));
             }
         }
+        return placed;
+    }
+    internal bool Focus()
+    {
+        if (_standby) return false;
+        var window = Window();
+        if (window == 0) return false;
+        if (IsIconic(window)) ShowWindowAsync(window, 9);
+        SetWindowPos(window, 0, 0, 0, 0, 0, 0x0013);
+        SetForegroundWindow(window);
+        return true;
     }
     private nint Window()
     {
@@ -118,6 +129,8 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
         EnumWindows((window, _) => { GetWindowThreadProcessId(window, out var pid); if (pid == _process.Id && IsWindowVisible(window)) { result = window; return false; } return true; }, 0);
         return result;
     }
+    internal Task WaitForExitAsync(CancellationToken token) => _process.WaitForExitAsync(token);
+
     public async ValueTask DisposeAsync()
     {
         if (_disposed) return;
@@ -127,7 +140,15 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
         {
             if (!_process.HasExited)
                 try { await _process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); }
-                catch (TimeoutException) { if (!_process.HasExited) _process.Kill(entireProcessTree: true); }
+                catch (TimeoutException)
+                {
+                    if (!_process.HasExited)
+                    {
+                        PhotoBooth.Diagnostics.Telemetry.Warning("OwnedBrowserForcedClose", new { ProcessId });
+                        _process.Kill(entireProcessTree: true);
+                        await _process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2));
+                    }
+                }
         }
         finally { _job.Dispose(); _process.Dispose(); _profileLock.Dispose(); }
     }
@@ -140,6 +161,7 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
     [DllImport("user32.dll")] private static extern nint GetWindowLongPtr(nint window, int index);
     [DllImport("user32.dll")] private static extern nint SetWindowLongPtr(nint window, int index, nint value);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint window);
     [DllImport("user32.dll")] private static extern bool ShowWindowAsync(nint window, int command);
     [DllImport("user32.dll")] private static extern bool PostMessage(nint window, uint message, nint w, nint l);
     [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(nint window, uint colorKey, byte alpha, uint flags);

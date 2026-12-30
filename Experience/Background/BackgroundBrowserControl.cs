@@ -49,6 +49,11 @@ internal sealed class BackgroundBrowserControl : IDisposable
         }
         if (!endpoint.IsLoopback || endpoint.Scheme != "ws" || endpoint.Port != port)
             throw new InvalidOperationException("Browser control must remain on its private loopback endpoint.");
+        return await ConnectAsync(endpoint, token);
+    }
+
+    private static async Task<BackgroundBrowserControl> ConnectAsync(Uri endpoint, CancellationToken token)
+    {
         var result = new BackgroundBrowserControl();
         try
         {
@@ -59,6 +64,17 @@ internal sealed class BackgroundBrowserControl : IDisposable
             return result;
         }
         catch { result.Dispose(); throw; }
+    }
+
+    internal static async Task RequestCloseAsync(string profile, CancellationToken token)
+    {
+        var lines = await File.ReadAllLinesAsync(Path.Combine(profile, "DevToolsActivePort"), token);
+        if (lines.Length < 2 || !int.TryParse(lines[0], out var port) || port is < 1 or > 65535 ||
+            !lines[1].StartsWith("/devtools/browser/", StringComparison.Ordinal)) return;
+        using var control = await ConnectAsync(new UriBuilder("ws", "127.0.0.1", port, lines[1]).Uri, token);
+        var close = JsonSerializer.SerializeToUtf8Bytes(new { id = 1, method = "Browser.close" });
+        // Chromium can close its socket before sending a response.
+        await control._socket.SendAsync(close, WebSocketMessageType.Text, true, token);
     }
 
     private static void CheckReady(BackgroundBrowser browser, DateTimeOffset deadline, CancellationToken token)
