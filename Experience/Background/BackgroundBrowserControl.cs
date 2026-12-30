@@ -72,9 +72,10 @@ internal sealed class BackgroundBrowserControl : IDisposable
         if (lines.Length < 2 || !int.TryParse(lines[0], out var port) || port is < 1 or > 65535 ||
             !lines[1].StartsWith("/devtools/browser/", StringComparison.Ordinal)) return;
         using var control = await ConnectAsync(new UriBuilder("ws", "127.0.0.1", port, lines[1]).Uri, token);
-        var close = JsonSerializer.SerializeToUtf8Bytes(new { id = 1, method = "Browser.close" });
-        // Chromium can close its socket before sending a response.
-        await control._socket.SendAsync(close, WebSocketMessageType.Text, true, token);
+        // Keep the connection open until Chromium acknowledges the shutdown
+        // or closes its socket. Disposing sooner can drop the close request.
+        try { await control.ExecuteAsync("Browser.close", new { }, token); }
+        catch (Exception error) when (error is IOException or WebSocketException) { }
     }
 
     private static void CheckReady(BackgroundBrowser browser, DateTimeOffset deadline, CancellationToken token)
