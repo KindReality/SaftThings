@@ -1,6 +1,6 @@
 # Build, preview and publish
 
-Keep the repository at its existing location. Windows x64 and the .NET 9 SDK are required for development; installed apps use the x64 .NET 9 Desktop Runtime. Optional Arduino, WLED and licensed SoundSpectrum G-Force integrations remain separate.
+Keep the repository at its existing location. Windows x64 and the .NET 10 SDK are required for development; installed apps use the x64 .NET 10 Desktop Runtime. Optional Arduino, WLED and licensed SoundSpectrum G-Force integrations remain separate.
 
 ## Development workflow
 

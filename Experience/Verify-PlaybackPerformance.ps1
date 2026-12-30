@@ -1,5 +1,5 @@
 $ErrorActionPreference='Stop'
-$runtime=Join-Path $PSScriptRoot 'bin\Debug\net9.0-windows'
+$runtime=Join-Path $PSScriptRoot 'bin\Debug\net10.0-windows10.0.19041.0'
 . (Join-Path $PSScriptRoot 'Get-ConfigurationPath.ps1')
 . (Join-Path $PSScriptRoot 'Broadcast-Protocol.ps1')
 $path=Get-ExperienceConfigurationPath

@@ -41,9 +41,9 @@ Build from `PhotoBooth` with deployed applications stopped:
 dotnet build Experience.Tests\Experience.Tests.csproj -c Release -p:CreatePreviewPackage=false
 $env:EXPERIENCE_DIAGNOSTIC_TEST_VIDEO = Join-Path $env:LOCALAPPDATA 'SaftThings\Experience\Media\Eye.mp4'
 $env:EXPERIENCE_LOOP_TEST_VIDEO = $env:EXPERIENCE_DIAGNOSTIC_TEST_VIDEO
-dotnet Experience.Tests\bin\Release\net9.0-windows\Experience.Tests.dll --software-video
-dotnet Experience.Tests\bin\Release\net9.0-windows\Experience.Tests.dll --software-video-loop
-dotnet Experience.Tests\bin\Release\net9.0-windows\Experience.Tests.dll --software-video-soak
+dotnet Experience.Tests\bin\Release\net10.0-windows10.0.19041.0\Experience.Tests.dll --software-video
+dotnet Experience.Tests\bin\Release\net10.0-windows10.0.19041.0\Experience.Tests.dll --software-video-loop
+dotnet Experience.Tests\bin\Release\net10.0-windows10.0.19041.0\Experience.Tests.dll --software-video-soak
 ```
 
 Supply another existing local MP4 if needed; use nonblack video for the pixel-readback check, and a short clip for loop tests. These checks use isolated windows/configuration and leave deployed hostname files/media unchanged. `--software-video` covers parsing, restart-only mode application, and actual visible GPU pixel readback for both paths. The other checks cover native loop/fade/stop behavior and a one-minute three-video editing stress test. They are regression checks, not reproduction of the remote machine's driver failure.

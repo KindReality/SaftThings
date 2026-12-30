@@ -21,7 +21,7 @@ dotnet build Controller/Controller.csproj -c Release
 
 Debug builds use **Development**, with a default trigger cooldown of **1000 ms**. Release builds use **Production**, with **10000 ms**. MSBuild copies the corresponding environment transform to `appsettings.environment.json`; these are the only environments. User configuration does not select the build environment.
 
-Build output is copied to `%SaftThings%\Controller`, when publishing is explicitly enabled. The `SaftThings` environment variable selects the deployment root. Another PC needs the .NET 9 Desktop Runtime. Run from a separate local folder so OneDrive can update the binaries.
+Build output is copied to `%SaftThings%\Controller`, when publishing is explicitly enabled. The `SaftThings` environment variable selects the deployment root. Another PC needs the .NET 10 Desktop Runtime. Run from a separate local folder so OneDrive can update the binaries.
 
 Controller uses a borderless full-screen workspace on the selected display. Set `DefaultDisplayName` to a Windows display name such as `\\.\DISPLAY2`, or an alias defined in `DisplayAliases`, using the same notation as Experience. In JSON, for example: `"DefaultDisplayName": "Presentation", "DisplayAliases": { "Presentation": "\\\\.\\DISPLAY2" }`. An empty selection uses the primary display. If an assigned display disconnects, Controller logs the failure and falls back to the primary display so its controls remain accessible; it checks every second and returns when that display reconnects. Display configuration edits apply without restarting. Startup adds these fields to existing hostname configurations when they are missing, preserving other settings.
 

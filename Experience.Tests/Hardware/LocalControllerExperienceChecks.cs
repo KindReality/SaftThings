@@ -39,8 +39,8 @@ internal static class LocalControllerExperienceChecks
         var controllerId=Guid.NewGuid().ToString("N");var perspective=new PerspectiveDefinition{Name="bottom-third",Rectangle=new(){Y=66.67,Height=33.33}};
         var large=Enumerable.Range(0,499).Select(i=>new PerspectiveDefinition{Name="perspective"+i.ToString("D3")}).Prepend(perspective).ToArray();
         var cRoot=Path.Combine(fakeDrive,"Controller");var xRoot=Path.Combine(fakeDrive,"Experience");
-        CopyBuild(Path.Combine(workspace,"Controller","bin","Release","net9.0-windows"),cRoot);
-        CopyBuild(Path.Combine(workspace,"Experience","bin","Release","net9.0-windows"),xRoot);
+        CopyBuild(Path.Combine(workspace,"Controller","bin","Release","net10.0-windows"),cRoot);
+        CopyBuild(Path.Combine(workspace,"Experience","bin","Release","net10.0-windows10.0.19041.0"),xRoot);
         var cPath=Path.Combine(cRoot,$"appsettings.{Environment.MachineName}.json");var xPath=Path.Combine(xRoot,$"appsettings.{Environment.MachineName}.json");
         var logRoot=Path.Combine(evidence,"logs");
         var config=JsonNode.Parse(File.ReadAllText(Path.Combine(cRoot,"appsettings.defaults.json")))!.AsObject();

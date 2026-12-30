@@ -39,7 +39,7 @@ internal static class ScreenLockChecks
             {
                 try { await edit(); throw new Exception(name + " was not blocked"); }
                 catch (InvalidOperationException ex) when (ex.Message.Contains("locked")) { }
-                Check(unchanged.SequenceEqual(await File.ReadAllBytesAsync(path)), name + " leaves the locked configuration unchanged");
+                Check(Enumerable.SequenceEqual(unchanged, await File.ReadAllBytesAsync(path)), name + " leaves the locked configuration unchanged");
             }
             await Blocked("Point save", () => store.SaveAsync("display", points, PointEditing.Move(points, 0, .2, .2), "video"));
             await Blocked("Rename", () => store.RenameScreenAsync("display", "video", "video", "renamed"));
@@ -61,7 +61,7 @@ internal static class ScreenLockChecks
                 Check(!calibration.BeginPointSelection(video) && !calibration.PointSelectionMode, "A locked item cannot enter point-selection mode");
                 foreach (var key in new[] { Forms.Keys.Delete, Forms.Keys.R, Forms.Keys.Left, Forms.Keys.J, Forms.Keys.OemCloseBrackets }) calibration.Key(video, key);
                 await calibration.ResetAsync(video); await calibration.InsertPointAsync(video, 0, new(.5, .1)); await calibration.UndoAsync(video);
-                Check(!await calibration.DeleteSelectedAsync() && unchanged.SequenceEqual(await File.ReadAllBytesAsync(path)), "Locked keyboard actions, reset, insertion, undo and deletion are inert");
+                Check(!await calibration.DeleteSelectedAsync() && Enumerable.SequenceEqual(unchanged, await File.ReadAllBytesAsync(path)), "Locked keyboard actions, reset, insertion, undo and deletion are inert");
                 calibration.Key(video, Forms.Keys.Tab);
                 Check(calibration.SelectedScreen == mat, "Tab can navigate away from a locked item");
                 Check(calibration.Begin(mat, .1, .1, 0), "An unlocked item remains editable beside a locked one");

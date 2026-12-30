@@ -20,7 +20,7 @@ internal static class RendererCaptureChecks
         Process? application = null;
         try
         {
-            var package = Path.GetFullPath("Experience/bin/Release/net9.0-windows");
+            var package = Path.GetFullPath("Experience/bin/Release/net10.0-windows10.0.19041.0");
             foreach (var line in File.ReadAllLines(Path.Combine(package, "build-manifest.sha256")))
             {
                 if (string.IsNullOrWhiteSpace(line)) continue;

@@ -16,7 +16,7 @@ Check out the source code and build your own. Let's work together! What exciting
 
 ## Build your own
 
-Use Windows x64 and a .NET SDK that supports `net9.0-windows`. Running the applications also requires the x64 .NET 9 Desktop Runtime. From the repository root:
+Use Windows x64 and a .NET SDK that supports `net10.0-windows`. Running the applications also requires the x64 .NET 10 Desktop Runtime. From the repository root:
 
 ```powershell
 dotnet build SaftThings.sln -c Release

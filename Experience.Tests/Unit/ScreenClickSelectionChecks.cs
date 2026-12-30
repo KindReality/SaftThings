@@ -60,7 +60,7 @@ internal static class ScreenClickSelectionChecks
                         Click(); Check(calibration.SelectedScreen?.ScreenId == "first", "A body click can select a locked overlapping item");
                         Click(); Check(calibration.SelectedScreen?.ScreenId == "mat", "A rapid next click selects the overlapping mat");
                         Click(); Check(calibration.SelectedScreen?.ScreenId == "last", "Another rapid click selects the next video");
-                        Check(original.SequenceEqual(await File.ReadAllBytesAsync(path)), "Rapid selection clicks do not save geometry");
+                        Check(Enumerable.SequenceEqual(original, await File.ReadAllBytesAsync(path)), "Rapid selection clicks do not save geometry");
                         await Task.Delay(1050);
                         Mouse(0x201, .35, .4, 1);
                         Check(calibration.SelectedScreen?.ScreenId == "last" && window.Capture && calibration.Editing,

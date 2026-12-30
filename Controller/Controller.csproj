@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net9.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -14,7 +14,7 @@
   <ItemGroup>
     <EmbeddedResource Include="Assets/*.png" />
     <EmbeddedResource Include="..\Shared\Appearance\Application.ico" Link="Assets\Application.ico" LogicalName="Controller.Assets.Application.ico" />
-    <PackageReference Include="System.IO.Ports" Version="9.0.0" />
+    <PackageReference Include="System.IO.Ports" Version="10.0.0" />
     <Compile Include="..\Shared\Telemetry.cs" Link="Diagnostics\Telemetry.cs" />
     <Compile Include="..\Shared\MediaLibrary\*.cs" Link="Media\Shared\%(Filename)%(Extension)" />
     <Compile Include="..\Shared\Updates\*.cs" Link="Updates\%(Filename)%(Extension)" />

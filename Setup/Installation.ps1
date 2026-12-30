@@ -398,10 +398,25 @@ function Set-SaftDeploymentShare([string]$Root) {
     Write-SaftJson (Join-Path $Root 'deployment.json') @{PrimaryHost=[Environment]::MachineName;MediaHost=[Environment]::MachineName}
     Write-Host ('Share ready: \\'+$env:COMPUTERNAME+'\SaftThings. ACL backup: '+$backup)
 }
+$script:SaftDesktopRuntimeChannel = '10.0'
+
+function Get-SaftPreparedDesktopRuntime([string]$Root) {
+    $folder = Join-Path $Root 'Prerequisites'
+    $metadata = Join-Path $folder 'runtime.json'
+    $installer = Join-Path $folder 'windowsdesktop-runtime-win-x64.exe'
+    if (!(Test-Path -LiteralPath $metadata -PathType Leaf) -or !(Test-Path -LiteralPath $installer -PathType Leaf)) {return}
+    try {
+        $runtime = Get-Content -LiteralPath $metadata -Raw | ConvertFrom-Json -ErrorAction Stop
+        if ($runtime.Version -match ('^' + [regex]::Escape($script:SaftDesktopRuntimeChannel) + '\.\d+$')) {return $runtime}
+    } catch {
+        Write-Warning "Invalid Desktop Runtime metadata in $folder"
+    }
+}
+
 function Save-SaftRuntimeInstaller([string]$Root) {
     $ProgressPreference='SilentlyContinue'
     [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
-    $metadata=Invoke-RestMethod 'https://builds.dotnet.microsoft.com/dotnet/release-metadata/9.0/releases.json' -TimeoutSec 30
+    $metadata=Invoke-RestMethod "https://builds.dotnet.microsoft.com/dotnet/release-metadata/$script:SaftDesktopRuntimeChannel/releases.json" -TimeoutSec 30
     $desktop=$metadata.releases[0].windowsdesktop
     $file=@($desktop.files | Where-Object {$_.rid -eq 'win-x64' -and $_.name -like '*.exe'})[0]
     if (!$file -or $file.url -notmatch '^https://(?:builds\.dotnet\.microsoft\.com|download\.visualstudio\.microsoft\.com)/') {throw 'Official runtime metadata did not provide the expected x64 desktop installer.'}
@@ -420,7 +435,8 @@ function Save-SaftRuntimeInstaller([string]$Root) {
 }
 function Test-SaftDesktopRuntime {
     $dotnet=Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'
-    return (Test-Path -LiteralPath $dotnet) -and [bool]@(& $dotnet --list-runtimes | Where-Object {$_ -match '^Microsoft.WindowsDesktop.App 9\.'}).Count
+    $runtimePattern = '^Microsoft\.WindowsDesktop\.App ' + [regex]::Escape($script:SaftDesktopRuntimeChannel) + '\.'
+    return (Test-Path -LiteralPath $dotnet) -and [bool]@(& $dotnet --list-runtimes | Where-Object {$_ -match $runtimePattern}).Count
 }
 function New-SaftPrimaryContext([string]$Source,[string]$NetworkRoot) {
     . (Join-Path $Source 'Setup\ApplicationIdentity.ps1')
@@ -446,9 +462,9 @@ function Invoke-SaftPrimarySetup([string]$Root,[string]$InvocationDirectory,[swi
     if (!$Destination) {$Destination=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'SaftThings\Deployment'}
     if ($Plan) {[pscustomobject]@{Action='PreparePrimary';SourceRoot=$sourceRoot;LocalRoot=$destination;Root=$networkRoot} | ConvertTo-Json;return}
     if (!(Test-SaftPackages $Root)) {throw 'Primary setup requires the complete deployment folder containing Controller and Experience.'}
-    if (!(Test-Path -LiteralPath (Join-Path $Root 'Prerequisites\runtime.json'))) {
+    if (!(Get-SaftPreparedDesktopRuntime $Root)) {
         $prepared=Get-SmbShare -Name SaftThings -ErrorAction SilentlyContinue
-        if ($prepared -and (Test-Path -LiteralPath (Join-Path $prepared.Path 'Prerequisites\runtime.json'))) {
+        if ($prepared -and (Get-SaftPreparedDesktopRuntime $prepared.Path)) {
             Copy-Item -LiteralPath (Join-Path $prepared.Path 'Prerequisites') -Destination $Root -Recurse -Force
         } else {Save-SaftRuntimeInstaller $Root}
     }
@@ -512,7 +528,8 @@ function Invoke-SaftInstallation {
         if ($Action -eq 'PreparePrerequisites') {Save-SaftRuntimeInstaller $Root;return}
         Assert-SaftAdministrator
         if (!(Test-SaftDesktopRuntime)) {
-            $metadata=Get-Content -LiteralPath (Join-Path $InvocationDirectory 'Prerequisites\runtime.json') -Raw | ConvertFrom-Json
+            $metadata=Get-SaftPreparedDesktopRuntime $InvocationDirectory
+            if (!$metadata) {throw "A verified .NET $script:SaftDesktopRuntimeChannel Desktop Runtime installer is required."}
             $installer=Join-Path $InvocationDirectory 'Prerequisites\windowsdesktop-runtime-win-x64.exe'
             if ((Get-SaftHash $installer 'SHA512') -ine $metadata.Sha512) {throw 'Offline runtime installer checksum mismatch.'}
             # Publication verifies Microsoft's signature online. The trusted source
@@ -589,7 +606,7 @@ function Invoke-SaftInstallation {
     Write-SaftJson (Join-Path $launcher 'setup-user.json') @{Sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value}
     $prereqs=Join-Path $Root 'Prerequisites'
     if (!(Test-SaftDesktopRuntime)) {
-        if (!(Test-Path -LiteralPath (Join-Path $prereqs 'runtime.json'))) {throw 'The deployment publisher must run -Action PreparePrerequisites before onboarding this machine offline.'}
+        if (!(Get-SaftPreparedDesktopRuntime $Root)) {throw 'The deployment publisher must run -Action PreparePrerequisites before onboarding this machine offline.'}
         Copy-Item -LiteralPath $prereqs -Destination $launcher -Recurse -Force
     }
     # UAC runs only this local copy, so alternate administrator credentials never need UNC access.

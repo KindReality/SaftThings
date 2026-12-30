@@ -51,7 +51,7 @@ internal static class PointSelectionChecks
             }
             calibration.Key(video, Forms.Keys.Shift | Forms.Keys.Tab);
             Check(video.Point == 3 && video.Pointer == Shape().BottomRight, "Shift+Tab reverses and wraps point selection");
-            Check(initial.SequenceEqual(await File.ReadAllBytesAsync(path)), "Selecting items and points never changes the configuration");
+            Check(Enumerable.SequenceEqual(initial, await File.ReadAllBytesAsync(path)), "Selecting items and points never changes the configuration");
             calibration.Begin(video, .9, .9, 3); calibration.Move(video, .85, .85);
             await calibration.FinishAsync(video);
             Check(calibration.PointSelectionMode && video.Point == 3 && settings.PointsFor("display", "video").BottomRight == new ScreenPoint(.85, .85), "Mouse release saves the point while retaining point mode");

@@ -28,7 +28,7 @@ internal static class PerspectiveCreationHardwareChecks
                     if(Process.GetProcessesByName("Controller").Any() || Process.GetProcessesByName("Experience").Any()) throw new InvalidOperationException("Stop the local applications before this test.");
                     int Port(){using var socket=new UdpClient(new IPEndPoint(IPAddress.Loopback,0));return ((IPEndPoint)socket.Client.LocalEndPoint!).Port;}
                     int commands=Port(),events=Port();var controllerId=Guid.NewGuid().ToString("N");
-                    var cBuild=Path.Combine(workspace,"Controller","bin","Release","net9.0-windows");
+                    var cBuild=Path.Combine(workspace,"Controller","bin","Release","net10.0-windows");
                     var c=JsonNode.Parse(File.ReadAllText(Path.Combine(cBuild,"appsettings.defaults.json")))!.AsObject();
                     c["DeviceName"]="crop-controller-test";c["ControllerId"]=controllerId;c["UdpCommandsPort"]=commands;c["UdpEventsPort"]=events;c["ConfigurationMode"]=false;c["DefinitionsPort"]=54244;
                     c["ExperienceSupervisionEnabled"]=false;c["Telemetry"]=JsonSerializer.SerializeToNode(new{Directory=Path.Combine(root,"logs")});

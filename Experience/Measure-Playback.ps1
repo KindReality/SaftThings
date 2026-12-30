@@ -2,7 +2,7 @@ param([ValidateRange(1,40)][int]$SampleSeconds = 10, [string]$Label = 'sample', 
 $ErrorActionPreference = 'Stop'
 $outputDirectory = Join-Path $PSScriptRoot 'benchmark-results'
 [void](New-Item -ItemType Directory -Path $outputDirectory -Force)
-$applicationDirectory=if ($Application -eq 'Experience') { $PSScriptRoot } else { Join-Path $PSScriptRoot '..\Experience' }; $runtimeDirectory = Join-Path $applicationDirectory 'bin\Debug\net9.0-windows'
+$applicationDirectory=if ($Application -eq 'Experience') { $PSScriptRoot } else { Join-Path $PSScriptRoot '..\Experience' }; $runtimeDirectory = Join-Path $applicationDirectory 'bin\Debug\net10.0-windows10.0.19041.0'
 $configPath = Join-Path $runtimeDirectory 'appsettings.json'
 if($Application -eq 'Experience') {
     . (Join-Path $PSScriptRoot 'Get-ConfigurationPath.ps1')

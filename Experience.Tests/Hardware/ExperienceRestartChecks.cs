@@ -17,7 +17,7 @@ internal static class ExperienceRestartChecks
         var drive=Path.Combine(root,"Deployment");var source=Path.Combine(drive,"Experience");
         var temp=Path.Combine(root,"Temp");var runtime=Path.Combine(temp,"Experience");var media=Path.Combine(root,"Media");
         Directory.CreateDirectory(source);Directory.CreateDirectory(runtime);Directory.CreateDirectory(media);
-        var package=Path.GetFullPath("Experience/bin/Release/net9.0-windows");
+        var package=Path.GetFullPath("Experience/bin/Release/net10.0-windows10.0.19041.0");
         foreach(var line in File.ReadAllLines(Path.Combine(package,"build-manifest.sha256")))
         {
             if(!line.Trim().Any())continue;var name=line.Split('|',2)[1];var target=Path.Combine(source,name);
