@@ -10,6 +10,7 @@ internal sealed partial class ExperienceHost
     private readonly SpotifyOutputRecovery _spotifyOutputRecovery = new(LivePlaybackHost);
     private bool _checkingSpotifyOutput;
     private nint _selectedSpotifyWindow;
+    private TopmostGuard? _spotifyWindowGuard;
     private string? _spotifyDisplay;
     private string? _spotifySessionDisplay;
     private bool _spotifyInFront;
@@ -59,7 +60,7 @@ internal sealed partial class ExperienceHost
         }, "Restore the selected Spotify output");
     }
 
-    private async Task PresentSpotifyAsync(MainWindow surface, string display, bool showSpotify, CancellationToken token)
+    private async Task PresentSpotifyAsync(MainWindow surface, string display, bool showSpotify, CancellationToken token, bool activate = true)
     {
         _spotifySessionDisplay = display;
         _spotifyInFront = showSpotify;
@@ -67,7 +68,14 @@ internal sealed partial class ExperienceHost
         YieldSpotifyDisplay(showSpotify ? display : null);
         try
         {
-            _selectedSpotifyWindow = await _spotifyApplication.OpenWindowAsync(_options.Spotify, surface.Bounds, token, showSpotify);
+            DisposeSpotifyWindowGuard();
+            _selectedSpotifyWindow = await _spotifyApplication.OpenWindowAsync(_options.Spotify, surface.Bounds, token, showSpotify, activate);
+            if (showSpotify)
+            {
+                _spotifyWindowGuard = new TopmostGuard(_selectedSpotifyWindow, System.Windows.Threading.Dispatcher.CurrentDispatcher,
+                    () => !_standby && _spotifyInFront && SpotifyApplication.WindowReady(_selectedSpotifyWindow), () => null);
+                _spotifyWindowGuard.EnsureTopmost("SpotifyPresentation");
+            }
             _hotkeys.RegisterSpotifyView(true);
         }
         catch
@@ -77,8 +85,17 @@ internal sealed partial class ExperienceHost
         }
     }
 
+    private void DisposeSpotifyWindowGuard()
+    {
+        if (_spotifyWindowGuard is not { } guard) return;
+        guard.Dispose();
+        _spotifyWindowGuard = null;
+        if (SpotifyApplication.WindowReady(_selectedSpotifyWindow)) TopmostGuard.ReleaseTopmost(_selectedSpotifyWindow);
+    }
+
     private void ReleaseSpotifyPresentation()
     {
+        DisposeSpotifyWindowGuard();
         _spotifyOutputRecovery.Stop();
         if (_spotifySessionDisplay is null) return;
         SpotifyApplication.MinimizeWindow(_selectedSpotifyWindow);

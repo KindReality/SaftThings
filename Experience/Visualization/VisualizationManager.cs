@@ -191,7 +191,7 @@ internal sealed class VisualizationManager : IAsyncDisposable
                         continue;
                     }
                     if (state.Fullscreen == 0 || GForceWindow.Bounds(visualizer) != display.Bounds)
-                        GForceWindow.PlaceBorderless(visualizer, display.Bounds);
+                        GForceWindow.PlaceBorderless(visualizer, display.Bounds, window.Handle);
                     if (GForceWindow.Find(process.Id, GForceWindow.MainClass) == 0)
                         GForceWindow.ShowWithoutActivation(visualizer);
                     // Keep the owned player immediately below the Experience

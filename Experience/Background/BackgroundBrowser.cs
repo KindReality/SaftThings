@@ -13,6 +13,8 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
     private readonly FileStream _profileLock;
     private readonly bool _startParked;
     private bool _disposed, _standby;
+    private nint _placedWindow, _anchor;
+    private TopmostGuard? _guard;
     internal int ProcessId => _process.Id;
     internal bool HasExited => _disposed || _process.HasExited;
     internal bool HasWindow => Window() != 0;
@@ -65,7 +67,7 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
     internal void SetStandby(bool standby)
     {
         _standby = standby;
-        var window = Window(); if (window != 0 && standby) ShowWindowAsync(window, 6);
+        var window = Window(); if (window != 0 && standby) ShowWindowAsync(window, 7);
     }
     internal bool Park(Rectangle? bounds = null)
     {
@@ -100,7 +102,18 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
         var window = Window(); if (window == 0) return false;
         RemoveFrame(window);
         ShowWindowAsync(window, 4);
-        var placed = SetWindowPos(window, experience, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x4030);
+        var after = PhotoBooth.Windows.ConfigurationShortcut.ControllerFocused || ConfigurationDialog.Active
+            ? experience : TopmostGuard.RaiseAfter(window, experience);
+        var placed = SetWindowPos(window, after, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x4030);
+        if (!placed) return false;
+        _anchor = experience;
+        if (_placedWindow != window)
+        {
+            _guard?.Dispose();
+            _placedWindow = window;
+            _guard = new TopmostGuard(window, System.Windows.Threading.Dispatcher.CurrentDispatcher,
+                () => !_standby && !_disposed, () => null, anchor: () => _anchor);
+        }
         if (_startParked)
         {
             var extended = GetWindowLongPtr(window, -20).ToInt64();
@@ -118,7 +131,7 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
         var window = Window();
         if (window == 0) return false;
         if (IsIconic(window)) ShowWindowAsync(window, 9);
-        SetWindowPos(window, 0, 0, 0, 0, 0, 0x0013);
+        _guard?.EnsureTopmost("InteractivePlayerFocus", force: true);
         SetForegroundWindow(window);
         return true;
     }
@@ -135,6 +148,7 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
     {
         if (_disposed) return;
         var window = Window(); _disposed = true;
+        _guard?.Dispose();
         if (window != 0) PostMessage(window, 0x10, 0, 0);
         try
         {

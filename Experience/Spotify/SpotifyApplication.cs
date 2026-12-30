@@ -140,7 +140,7 @@ internal sealed class SpotifyApplication : ISpotifyApplication
     private static string NormalizeMediaLabel(string? label) =>
         string.Join(' ', (label ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
-    internal async Task<nint> OpenWindowAsync(SpotifyOptions options, Rectangle bounds, CancellationToken token, bool show = true)
+    internal async Task<nint> OpenWindowAsync(SpotifyOptions options, Rectangle bounds, CancellationToken token, bool show = true, bool activate = true)
     {
         var window = FindWindow();
         if (window == 0)
@@ -160,8 +160,8 @@ internal sealed class SpotifyApplication : ISpotifyApplication
             MinimizeWindow(window);
             return window;
         }
-        ShowWindowAsync(window, 9); // SW_RESTORE also makes minimized windows visible.
-        if (!SetWindowPos(window, 0, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x4040))
+        ShowWindowAsync(window, activate ? 9 : 4); // Restore the minimized window, optionally without activation.
+        if (!SetWindowPos(window, 0, bounds.X, bounds.Y, bounds.Width, bounds.Height, activate ? 0x4040u : 0x4050u))
             throw new InvalidOperationException("Spotify opened, but its window could not be moved to the Theater display.");
         var placement = Stopwatch.GetTimestamp();
         while (!WindowReady(window) || System.Windows.Forms.Screen.FromHandle(window).Bounds != bounds)
@@ -170,7 +170,7 @@ internal sealed class SpotifyApplication : ISpotifyApplication
                 throw new InvalidOperationException("Spotify's window did not appear on the Theater display.");
             await Task.Delay(50, token);
         }
-        SetForegroundWindow(window);
+        if (activate) SetForegroundWindow(window);
         return window;
     }
 
@@ -182,7 +182,9 @@ internal sealed class SpotifyApplication : ISpotifyApplication
     }
     internal static void MinimizeWindow(nint window)
     {
-        if (WindowReady(window)) ShowWindowAsync(window, 6);
+        if (!WindowReady(window)) return;
+        TopmostGuard.ReleaseTopmost(window);
+        ShowWindowAsync(window, 7); // SW_SHOWMINNOACTIVE
     }
 
     internal static void ReloadWindow(nint window)
