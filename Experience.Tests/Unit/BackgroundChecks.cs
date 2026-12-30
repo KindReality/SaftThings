@@ -59,6 +59,8 @@ internal static class BackgroundChecks
         var masks = new List<bool>();
         var suppressions = new List<bool>();
         var visibility = new List<bool>();
+        var handoff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var interactiveHandoffs = 0;
         var options = new ExperienceOptions();
         await using var manager = new YouTubeManager(() => options, (_, visible) => masks.Add(visible),
             (_, suppressed, _) => { suppressions.Add(suppressed); return Task.CompletedTask; },
@@ -70,7 +72,13 @@ internal static class BackgroundChecks
                 var player = new Player { Request = request, Watch = watch };
                 players.Add(player);
                 return player;
-            }, liveVideoVisibility: (_, _, visible, _) => { visibility.Add(visible); return Task.CompletedTask; });
+            }, liveVideoVisibility: (_, _, visible, _, _) => { visibility.Add(visible); return Task.CompletedTask; },
+            beforeReveal: async (_, _, interactive, token) =>
+            {
+                if (!interactive) return;
+                interactiveHandoffs++;
+                await handoff.Task.WaitAsync(token);
+            });
 
         ExperienceRequest Play(string video, string id, string source = "direct") =>
             new() { Experience = "youtube", Value = video, RequestId = id, Source = source, Volume = 5, Loop = true };
@@ -159,6 +167,22 @@ internal static class BackgroundChecks
         await Until(() => reports.Contains(("audio-rewind", "youtube.playing")));
         Check(!players[9].Muted && players[9].Places == 1 && players[8].Disposed,
             "Only confirmed cued playback replaces the earlier player and restores its requested audio.");
+
+        var fallback = audio with { RequestId = "interactive-fallback" };
+        manager.Handle(surface, fallback);
+        await Until(() => players.Count == 11);
+        players[10].Playing.TrySetException(new YouTubeEmbedException(150));
+        await Until(() => players.Count == 12);
+        Check(players[11].Watch && players[11].Request.Mute && !players[9].Disposed && interactiveHandoffs == 0,
+            "An error 150 opens the watch page silently and keeps the previous source until ready.");
+        players[11].Playing.TrySetResult();
+        await Until(() => interactiveHandoffs == 1);
+        Check(players[11].Places == 0 && !reports.Contains(("interactive-fallback", "youtube.playing")),
+            "The watch page stays staged while the Spotify handoff is being verified.");
+        handoff.TrySetResult();
+        await Until(() => reports.Contains(("interactive-fallback", "youtube.playing")));
+        Check(players[11].Places == 1 && !players[11].Muted && players[9].Disposed,
+            "After Spotify releases audio, the interactive watch page owns the video and audio.");
     }
     private sealed class Surface : IBackgroundSurface
     {

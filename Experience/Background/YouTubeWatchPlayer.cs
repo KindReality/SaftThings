@@ -20,7 +20,7 @@ internal sealed record YouTubeWatchSample(bool Target, bool Video, bool Advertis
 
 // An HTML element existing on the watch page is insufficient: wait for the requested
 // non-advertisement video to advance in fullscreen, and detect a later stall or stop.
-internal sealed class YouTubeWatchPlayback(int? startPositionMs = null)
+internal sealed class YouTubeWatchPlayback(int? startPositionMs = null, bool interactive = false)
 {
     private double? _previous;
     private TimeSpan _lastProgress;
@@ -44,7 +44,7 @@ internal sealed class YouTubeWatchPlayback(int? startPositionMs = null)
         if (PendingStartPositionMs.HasValue) return "YouTube did not confirm the requested start position.";
         if (!sample.Video || !sample.MediaReady) return "YouTube did not load a playable video stream.";
         if (sample.Paused) return "YouTube video remained paused.";
-        if (!sample.Fullscreen) return "The YouTube player did not fill the owned display window.";
+        if (!interactive && !sample.Fullscreen) return "The YouTube player did not fill the owned display window.";
         return "The YouTube video did not advance in the owned display window.";
     }
 
@@ -52,7 +52,7 @@ internal sealed class YouTubeWatchPlayback(int? startPositionMs = null)
     {
         if (sample.Page is "consent" or "signin") throw new YouTubeWatchException(NotReadyReason(sample));
         if (sample.Error) throw new YouTubeWatchException("YouTube watch playback is unavailable.");
-        if (Ready && (!sample.Target || sample.Advertisement || (!paused && !sample.Fullscreen)))
+        if (Ready && (!sample.Target || (!interactive && (sample.Advertisement || (!paused && !sample.Fullscreen)))))
             throw new YouTubeWatchException("YouTube left the requested video presentation.");
         if (PendingStartPositionMs is { } positionMs)
         {
@@ -68,13 +68,13 @@ internal sealed class YouTubeWatchPlayback(int? startPositionMs = null)
             Ended = true;
             return;
         }
-        if (paused || sample.Restarted)
+        if (paused || sample.Restarted || interactive && Ready && (sample.Paused || sample.Advertisement))
         {
             _previous = null;
             _lastProgress = elapsed;
             return;
         }
-        if (sample.Target && sample.Video && sample.MediaReady && !sample.Advertisement && sample.Fullscreen && !sample.Paused &&
+        if (sample.Target && sample.Video && sample.MediaReady && !sample.Advertisement && (interactive || sample.Fullscreen) && !sample.Paused &&
             double.IsFinite(sample.Position) && sample.Position >= 0)
         {
             if (_previous is { } previous && (sample.Position > previous + 0.02 || loop && sample.Position < previous - 0.2))
@@ -97,6 +97,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
 {
     private sealed record Settings(bool Loop, bool Paused, bool Mute, double Volume, long Restart = 0);
     private readonly BackgroundBrowser _browser;
+    private readonly bool _interactive;
     private readonly CancellationTokenSource _stop = new();
     private readonly TaskCompletionSource _playing = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task _worker;
@@ -123,8 +124,9 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
         get { var duration = Volatile.Read(ref _duration); return double.IsFinite(duration) ? duration : null; }
     }
 
-    internal YouTubeWatchPlayer(ExperienceRequest request, YouTubeOptions options, string display, int bank = 0)
+    internal YouTubeWatchPlayer(ExperienceRequest request, YouTubeOptions options, string display, int bank = 0, bool interactive = false)
     {
+        _interactive = interactive;
         var video = YouTubeVideo.Parse(request.Value);
         _settings = new(request.Loop, false, true, request.VolumePercent);
         var root = string.IsNullOrWhiteSpace(options.BrowserProfileDirectory)
@@ -169,8 +171,8 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
         lock (_visibility)
         {
             if (!_ready || _disposed || _standby || _failed) return;
-            if (_nativeFullscreen && _placement == (bounds, experience)) return;
-            _browser.Place(bounds, experience);
+            if ((_interactive || _nativeFullscreen) && _placement == (bounds, experience)) return;
+            _browser.Place(bounds, _interactive ? 0 : experience);
             _placement = (bounds, experience);
             _revealed = true;
         }
@@ -189,7 +191,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
     {
         var watch = Stopwatch.StartNew();
         var deadline = DateTimeOffset.UtcNow.AddSeconds(readySeconds);
-        var playback = new YouTubeWatchPlayback(startPositionMs);
+        var playback = new YouTubeWatchPlayback(startPositionMs, _interactive);
         using var readiness = CancellationTokenSource.CreateLinkedTokenSource(token);
         readiness.CancelAfter(TimeSpan.FromSeconds(readySeconds));
         var startupToken = readiness.Token;
@@ -214,6 +216,8 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
                     throw new YouTubeWatchException("The YouTube watch page could not be opened.");
             phase = "playback";
             long restart = 0;
+            Settings? applied = null;
+            bool? appliedPause = null;
             TimeSpan? fullscreenButtonPressed = null;
             bool fullscreenFocusRequested = false, playerFullscreenRequested = false, nativeFullscreenConfirmed = false;
             while (true)
@@ -225,7 +229,8 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
                     throw new YouTubeWatchException(playback.NotReadyReason(lastSample));
                 var settings = _settings;
                 bool paused = settings.Paused || _standby;
-                var fullscreen = playback.Ready && _revealed && !paused && !nativeFullscreenConfirmed &&
+                var interactiveVisible = _interactive && _revealed;
+                var fullscreen = !_interactive && playback.Ready && _revealed && !paused && !nativeFullscreenConfirmed &&
                     !playerFullscreenRequested && !_disposed &&
                     (fullscreenButtonPressed is null || watch.Elapsed - fullscreenButtonPressed >= TimeSpan.FromSeconds(1));
                 YouTubeWatchSample? sample;
@@ -242,7 +247,9 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
                     {
                         expression = WatchExpression(videoId, paused, settings.Loop, settings.Restart != restart, settings.Mute,
                             settings.Volume, playback.PendingStartPositionMs, fullscreen && !_standby && !_disposed,
-                            preferFullscreenButton: fullscreenButtonPressed is null),
+                            preferFullscreenButton: fullscreenButtonPressed is null, interactive: _interactive,
+                            applyAudio: !interactiveVisible || applied is null || applied.Mute != settings.Mute || applied.Volume != settings.Volume,
+                            applyTransport: !interactiveVisible || appliedPause != paused || settings.Restart != restart),
                         returnByValue = true,
                         userGesture = true
                     }, phaseToken);
@@ -267,6 +274,11 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
                         PhotoBooth.Diagnostics.Telemetry.Info("YouTubeWatchNativeFullscreenConfirmed", new { VideoId = videoId }, requestId);
                     }
                     if (sample.Restarted) restart = settings.Restart;
+                    if (interactiveVisible && sample.Video && sample.Target && !sample.Error)
+                    {
+                        applied = settings;
+                        appliedPause = paused;
+                    }
                     if (sample.Target && sample.Video && !sample.Advertisement && double.IsFinite(sample.Position))
                         Interlocked.Exchange(ref _position, sample.Position);
                     if (sample.Target && !sample.Advertisement && sample.Duration is { } duration && double.IsFinite(duration) && duration > 0)
@@ -275,7 +287,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
                     if (playback.Ended) { _status = "Ended"; return; }
                     if (playback.Ready)
                     {
-                        _status = paused ? "Paused" : "Playing";
+                        _status = paused || interactiveVisible && sample.Paused && !sample.Advertisement ? "Paused" : "Playing";
                         _ready = true;
                         _playing.TrySetResult();
                     }
@@ -324,7 +336,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
         """;
 
     private static string WatchExpression(string videoId, bool paused, bool loop, bool restart, bool mute, double volume,
-        int? startPositionMs, bool requestFullscreen, bool preferFullscreenButton) => $$"""
+        int? startPositionMs, bool requestFullscreen, bool preferFullscreenButton, bool interactive, bool applyAudio, bool applyTransport) => $$"""
         (()=>{
             const sample={target:false,player:false,video:false,advertisement:false,error:false,fullscreen:false,
                 paused:true,ended:false,mediaReady:false,position:0,restarted:false,page:'other'};
@@ -350,28 +362,35 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
             if(!video)return sample;
             sample.video=true;
             sample.advertisement=player.classList.contains('ad-showing')||player.classList.contains('ad-interrupting');
-            const apply=(element, rules)=>{
-                if(!element)return;
-                for(const [key,value] of Object.entries(rules))
-                    if(element.style.getPropertyValue(key)!==value||element.style.getPropertyPriority(key)!=='important')
-                        element.style.setProperty(key,value,'important');
-            };
-            apply(document.documentElement,{overflow:'hidden',background:'#000'});
-            apply(document.body,{overflow:'hidden',background:'#000'});
-            apply(player,{position:'fixed',inset:'0px',width:'100vw',height:'100vh','max-width':'none',
-                'max-height':'none',margin:'0px','z-index':'2147483646',background:'#000'});
-            const fill={position:'absolute',inset:'0px',width:'100%',height:'100%'};
-            apply(player.querySelector('.html5-video-container'),fill);
-            apply(video,{...fill,'object-fit':'contain'});
+            const interactive={{(interactive ? "true" : "false")}};
+            if(!interactive){
+                const apply=(element, rules)=>{
+                    if(!element)return;
+                    for(const [key,value] of Object.entries(rules))
+                        if(element.style.getPropertyValue(key)!==value||element.style.getPropertyPriority(key)!=='important')
+                            element.style.setProperty(key,value,'important');
+                };
+                apply(document.documentElement,{overflow:'hidden',background:'#000'});
+                apply(document.body,{overflow:'hidden',background:'#000'});
+                apply(player,{position:'fixed',inset:'0px',width:'100vw',height:'100vh','max-width':'none',
+                    'max-height':'none',margin:'0px','z-index':'2147483646',background:'#000'});
+                const fill={position:'absolute',inset:'0px',width:'100%',height:'100%'};
+                apply(player.querySelector('.html5-video-container'),fill);
+                apply(video,{...fill,'object-fit':'contain'});
+            }
             const fullscreenElement=document.fullscreenElement;
             sample.nativeFullscreen=!!fullscreenElement&&(fullscreenElement===player||fullscreenElement===video||
                 fullscreenElement.contains(player));
             const bounds=player.getBoundingClientRect();
             sample.fullscreen=sample.nativeFullscreen||(innerWidth>0&&innerHeight>0&&Math.abs(bounds.left)<=2&&
                 Math.abs(bounds.top)<=2&&Math.abs(bounds.width-innerWidth)<=2&&Math.abs(bounds.height-innerHeight)<=2);
-            const silence={{(mute ? "true" : "false")}}||sample.advertisement||!sample.fullscreen;
-            globalThis.__saftWatchMutePending=silence;
-            video.muted=silence;video.volume=silence?0:{{JsonSerializer.Serialize(Math.Clamp(volume / 100, 0, 1))}};video.loop={{(loop ? "true" : "false")}};
+            if({{(applyAudio ? "true" : "false")}}){
+                const silence={{(mute ? "true" : "false")}}||(!interactive&&(sample.advertisement||!sample.fullscreen));
+                globalThis.__saftWatchMutePending=silence;
+                video.muted=silence;
+                video.volume=silence?0:{{JsonSerializer.Serialize(Math.Clamp(volume / 100, 0, 1))}};
+            }
+            video.loop={{(loop ? "true" : "false")}};
             const cueMs={{JsonSerializer.Serialize(startPositionMs)}};
             let waitForCue=false;
             if(cueMs!==null&&!sample.advertisement&&video.readyState>0&&Number.isFinite(video.duration)&&video.duration>0){
@@ -385,8 +404,10 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
                 waitForCue=!sample.cueReady&&(sample.cueOutOfRange||video.seeking||inRange);
             }
             if(cueMs===null&&{{(restart ? "true" : "false")}}&&!sample.advertisement&&video.readyState>0){video.currentTime=0;sample.restarted=true;}
-            if({{(paused ? "true" : "false")}}||waitForCue){if(!video.paused)video.pause();}
-            else if(video.paused&&!video.ended){video.play().catch(()=>{});}
+            if({{(applyTransport ? "true" : "false")}}){
+                if({{(paused ? "true" : "false")}}||waitForCue){if(!video.paused)video.pause();}
+                else if(video.paused&&!video.ended){video.play().catch(()=>{});}
+            }
             sample.mediaReady=video.readyState>=2&&video.videoWidth>0&&video.videoHeight>0;
             sample.error=!!video.error;
             sample.paused=video.paused;sample.ended=video.ended;

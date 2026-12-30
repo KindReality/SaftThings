@@ -68,6 +68,46 @@ internal sealed class SpotifyApplication : ISpotifyApplication
             session.GetPlaybackInfo().PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing);
     }
 
+    internal static async Task<bool> FinishCurrentTrackAsync(CancellationToken token)
+    {
+        using var handoff = CancellationTokenSource.CreateLinkedTokenSource(token);
+        handoff.CancelAfter(TimeSpan.FromSeconds(4));
+        var handoffToken = handoff.Token;
+        try
+        {
+            var manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask(handoffToken);
+            var playing = manager.GetSessions().Where(session => IsSpotifySession(session) &&
+                session.GetPlaybackInfo().PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing).ToArray();
+            foreach (var session in playing)
+            {
+                var track = await session.TryGetMediaPropertiesAsync().AsTask(handoffToken);
+                if (!await session.TryPauseAsync().AsTask(handoffToken)) return false;
+                while (session.GetPlaybackInfo().PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
+                    await Task.Delay(100, handoffToken);
+
+                var info = session.GetPlaybackInfo();
+                if (info.PlaybackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused ||
+                    !info.Controls.IsPlaybackPositionEnabled || string.IsNullOrWhiteSpace(track?.Title)) continue;
+                var pausedTrack = await session.TryGetMediaPropertiesAsync().AsTask(handoffToken);
+                if (pausedTrack?.Title != track.Title || pausedTrack.Artist != track.Artist) continue;
+
+                // Leave Spotify paused just before the end. Seeking to the exact
+                // boundary or skipping to Next can start another queued song.
+                var timeline = session.GetTimelineProperties();
+                var finish = timeline.EndTime - TimeSpan.FromSeconds(1);
+                if (finish > timeline.Position && finish >= timeline.MinSeekTime && finish <= timeline.MaxSeekTime)
+                {
+                    try { await session.TryChangePlaybackPositionAsync(finish.Ticks).AsTask(handoffToken); }
+                    catch (COMException) { /* A rejected seek leaves the confirmed pause in place. */ }
+                }
+            }
+            return !manager.GetSessions().Any(session => IsSpotifySession(session) &&
+                session.GetPlaybackInfo().PlaybackStatus is GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing
+                    or GlobalSystemMediaTransportControlsSessionPlaybackStatus.Changing);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return false; }
+    }
+
     private static async Task<SpotifyLocalTrack?> ReadTrackAsync(bool includePaused, CancellationToken token)
     {
         var manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask(token).ConfigureAwait(false);

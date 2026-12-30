@@ -515,10 +515,15 @@ internal sealed partial class ExperienceHost
         _liveExpectedEnd = _liveMissingSince = null;
     }
 
-    private async Task BeforeYouTubeRevealAsync(ExperienceRequest request, string display, CancellationToken token)
+    private async Task BeforeYouTubeRevealAsync(ExperienceRequest request, string display, bool interactive, CancellationToken token)
     {
-        if (request.Source == "NexusLiveAudio" && await SpotifyApplication.IsPlayingAsync(token))
-            throw new InvalidOperationException(LiveSpotifyStillPlaying);
+        if (request.Source == "NexusLiveAudio")
+        {
+            var quiet = interactive ? await SpotifyApplication.FinishCurrentTrackAsync(token) :
+                !await SpotifyApplication.IsPlayingAsync(token);
+            if (!quiet)
+                throw new InvalidOperationException(LiveSpotifyStillPlaying);
+        }
         if (request.Source != "NexusLive" && request.RequestId != _spotifyAmbientRequestId && _streaming is not null)
             await _streaming.StopAsync(token, display);
     }
@@ -631,7 +636,7 @@ internal sealed partial class ExperienceHost
 
     // The previous Spotify/G-Force view stays present until the display's
     // serialized browser change has confirmed video playback.
-    private async Task SetLiveVideoVisibilityAsync(ExperienceRequest request, string display, bool visible, CancellationToken token)
+    private async Task SetLiveVideoVisibilityAsync(ExperienceRequest request, string display, bool visible, bool interactive, CancellationToken token)
     {
         bool Matches() => _liveDisplay == display && request.RequestId is not null &&
             request.RequestId == (visible ? _liveVideoRequest : _liveVisibleVideoRequest);
@@ -649,9 +654,11 @@ internal sealed partial class ExperienceHost
                 SpotifyApplication.MinimizeWindow(_selectedSpotifyWindow);
                 _spotifyInFront = false;
                 YieldSpotifyDisplay(null);
+                _displays.YieldToExternalPlayer(interactive ? display : null);
             }
             else
             {
+                _displays.YieldToExternalPlayer(null);
                 _liveVisibleVideoRequest = null;
                 if (request.Source == "NexusLiveAudio" && _spotifySessionDisplay != display)
                 {
@@ -768,6 +775,7 @@ internal sealed partial class ExperienceHost
     {
         var display = _liveDisplay;
         var request = _liveVideoRequest;
+        if (_liveVideoVisible) _displays.YieldToExternalPlayer(null);
         _liveVideoRequest = null;
         _liveVideoAttempt = null;
         _liveVideoFailure = null;

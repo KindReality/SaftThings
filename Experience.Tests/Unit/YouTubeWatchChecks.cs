@@ -37,6 +37,14 @@ internal static class YouTubeWatchChecks
             "Watch playback errors must fail before revealing the video.");
         Reject(() => new YouTubeWatchPlayback().Observe(Playing with { Ended = true }, TimeSpan.Zero, false, false),
             "A video ending before confirmation is a failed attempt.");
+        var interactive = new YouTubeWatchPlayback(interactive: true);
+        var watchPage = Playing with { Fullscreen = false };
+        interactive.Observe(watchPage, TimeSpan.Zero, false, false);
+        interactive.Observe(watchPage with { Position = 2 }, TimeSpan.FromSeconds(1), false, false);
+        Check(interactive.Ready, "An interactive watch page can start in its ordinary layout.");
+        interactive.Observe(watchPage with { Position = 2, Paused = true }, TimeSpan.FromSeconds(18), false, false);
+        interactive.Observe(watchPage with { Advertisement = true }, TimeSpan.FromSeconds(36), false, false);
+        Check(interactive.Ready && !interactive.Ended, "The interactive page keeps native pause and ad playback.");
         var diagnostic = new YouTubeWatchPlayback();
         Check(diagnostic.NotReadyReason(Playing with { Target = false, Page = "consent" }).Contains("cookie consent"), "Consent is actionable.");
         Check(diagnostic.NotReadyReason(Playing with { Target = false, Page = "signin" }).Contains("sign-in"), "Sign-in is actionable.");

@@ -24,8 +24,8 @@ internal sealed class YouTubeManager(
     Action<ExperienceRequest, string, string, CommandPriority> rejected,
     Func<ExperienceRequest, YouTubeOptions, string, bool, IYouTubePlayer>? createPlayer = null,
     Action<ExperienceRequest, Exception>? playbackFailed = null,
-    Func<ExperienceRequest, string, bool, CancellationToken, Task>? liveVideoVisibility = null,
-    Func<ExperienceRequest, string, CancellationToken, Task>? beforeReveal = null) : IAsyncDisposable
+    Func<ExperienceRequest, string, bool, bool, CancellationToken, Task>? liveVideoVisibility = null,
+    Func<ExperienceRequest, string, bool, CancellationToken, Task>? beforeReveal = null) : IAsyncDisposable
 {
     private sealed class Slot(IBackgroundSurface surface)
     {
@@ -132,6 +132,7 @@ internal sealed class YouTubeManager(
         var acquired = false;
         IYouTubePlayer? candidate = null;
         var watchPage = false;
+        var interactive = false;
         var live = IsLive(request);
         try
         {
@@ -170,23 +171,24 @@ internal sealed class YouTubeManager(
                 token.ThrowIfCancellationRequested();
                 Telemetry.Info("YouTubeWatchPageRetry", new { slot.Surface.DisplayName, error.Code }, request.RequestId);
                 watchPage = true;
+                interactive = request.Source == "NexusLiveAudio";
                 bank = StagingBank(slot, watchPage);
-                candidate = CreateStagedPlayer(slot, slot.Request!, playerSettings, watchPage, bank);
+                candidate = CreateStagedPlayer(slot, slot.Request!, playerSettings, watchPage, bank, interactive);
                 await WaitForPlaybackAsync(candidate, playerSettings, token);
             }
             token.ThrowIfCancellationRequested();
 
             // The new browser stays silent and covered until this point. Keep the
             // previous source alive during both attempts so recovery is immediate.
-            if (beforeReveal is not null) await beforeReveal(request, slot.Surface.DisplayName, token);
+            if (beforeReveal is not null) await beforeReveal(request, slot.Surface.DisplayName, interactive, token);
             token.ThrowIfCancellationRequested();
             var previous = slot.Player;
             var previousRequest = slot.Presented;
             if (previousRequest is not null && IsLive(previousRequest) && !live &&
                 liveVideoVisibility is not null)
-                await liveVideoVisibility(previousRequest, slot.Surface.DisplayName, false, token);
+                await liveVideoVisibility(previousRequest, slot.Surface.DisplayName, false, false, token);
             if (live && liveVideoVisibility is not null)
-                await liveVideoVisibility(request, slot.Surface.DisplayName, true, token);
+                await liveVideoVisibility(request, slot.Surface.DisplayName, true, interactive, token);
             else if (!slot.Suppressed)
             {
                 slot.Suppressed = true;
@@ -250,12 +252,12 @@ internal sealed class YouTubeManager(
     private static int StagingBank(Slot slot, bool watchPage) =>
         slot.Player is not null && slot.WatchPage == watchPage ? 1 - slot.BrowserBank : 0;
 
-    private IYouTubePlayer CreateStagedPlayer(Slot slot, ExperienceRequest request, YouTubeOptions settings, bool watchPage, int bank)
+    private IYouTubePlayer CreateStagedPlayer(Slot slot, ExperienceRequest request, YouTubeOptions settings, bool watchPage, int bank, bool interactive = false)
     {
         var muted = request with { Mute = true };
         var display = slot.Surface.DisplayName;
         var player = createPlayer is not null ? createPlayer(muted, settings, display, watchPage) :
-            watchPage ? new YouTubeWatchPlayer(muted, settings, display, bank) : new YouTubePlayer(muted, settings, display, bank);
+            watchPage ? new YouTubeWatchPlayer(muted, settings, display, bank, interactive) : new YouTubePlayer(muted, settings, display, bank);
         slot.Staged = player;
         player.Stage(slot.Surface.Bounds);
         player.SetStandby(_standby || !slot.Surface.Connected);
@@ -272,7 +274,7 @@ internal sealed class YouTubeManager(
         try
         {
             if (IsLive(request) && liveVideoVisibility is not null)
-                await liveVideoVisibility(request, slot.Surface.DisplayName, false, restore.Token);
+                await liveVideoVisibility(request, slot.Surface.DisplayName, false, false, restore.Token);
             if (slot.Suppressed)
                 await suppressVisualization(slot.Surface.DisplayName, false, restore.Token);
         }
