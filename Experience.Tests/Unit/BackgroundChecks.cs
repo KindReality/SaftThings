@@ -189,9 +189,14 @@ internal static class BackgroundChecks
         await Until(() => interactiveHandoffs == 1);
         Check(players[11].Places == 0 && !reports.Contains(("interactive-fallback", "youtube.playing")),
             "The watch page stays staged while the Spotify handoff is being verified.");
+        players[11].WindowVisible = false;
         handoff.TrySetResult();
+        await Until(() => players[11].Places > 0);
+        Check(surface.Covered && !reports.Contains(("interactive-fallback", "youtube.playing")),
+            "A playing watch page stays covered until its native window can be seen.");
+        players[11].WindowVisible = true;
         await Until(() => reports.Contains(("interactive-fallback", "youtube.playing")));
-        Check(players[11].Places == 1 && !players[11].Muted && players[9].Disposed,
+        Check(players[11].Places >= 1 && !players[11].Muted && players[9].Disposed,
             "After Spotify releases audio, the interactive watch page owns the video and audio.");
         players[11].Interactive = true;
         Check(manager.FocusInteractive(surface.DisplayName) && players[11].Focuses == 1,
@@ -246,6 +251,8 @@ internal static class BackgroundChecks
         internal bool Disposed, Standby, Paused, Muted; internal double Volume; internal int Restarts, Places; internal string CurrentStatus = "Playing";
         internal required ExperienceRequest Request; internal bool Watch, Interactive; internal Rectangle Staged;
         internal int Focuses;
+        internal bool WindowVisible = true;
+        public bool PresentationVisible(Rectangle bounds) => WindowVisible;
         public string Status => CurrentStatus; public bool HasExited => Disposed;
         public Task WaitPlayingAsync(CancellationToken token) => Playing.Task.WaitAsync(token);
         public void Stage(Rectangle bounds) => Staged = bounds;

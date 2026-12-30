@@ -201,8 +201,18 @@ internal sealed class YouTubeManager(
             token.ThrowIfCancellationRequested();
             candidate.SetStandby(_standby || !slot.Surface.Connected);
             candidate.SetPaused(slot.Paused);
-            if (!_standby && slot.Surface.Connected && !candidate.Place(slot.Surface.Bounds, slot.Surface.Handle))
-                throw new InvalidOperationException("The ready YouTube window could not be placed on the presentation display.");
+            if (!_standby && slot.Surface.Connected)
+            {
+                var deadline = Environment.TickCount64 + 2000;
+                while (!candidate.Place(slot.Surface.Bounds, slot.Surface.Handle) ||
+                    !candidate.PresentationVisible(slot.Surface.Bounds))
+                {
+                    if (Environment.TickCount64 >= deadline)
+                        throw new InvalidOperationException("The ready YouTube window did not become visible on the presentation display.");
+                    await Task.Delay(50, token);
+                    if (_standby || !slot.Surface.Connected) break;
+                }
+            }
             var previous = slot.Player;
             var previousRequest = slot.Presented;
             if (previousRequest is not null && IsLive(previousRequest) && !live &&
@@ -369,12 +379,13 @@ internal sealed class YouTubeManager(
     }
     internal bool Owns(string display, string requestId)
         => _slots.TryGetValue(display, out var slot) && slot.Request?.RequestId == requestId;
-    internal (string Status, double? Position, double? Duration)? LivePlayback(string display, string requestId)
+    internal (string Status, double? Position, double? Duration, bool Visible)? LivePlayback(string display, string requestId)
     {
         if (!_slots.TryGetValue(display, out var slot) || slot.Request?.RequestId != requestId) return null;
-        if (!slot.Ready && !slot.Request.IsStop) return ("Starting", null, null);
-        if (slot.Request.IsStop) return ("Ended", slot.Player?.PositionSeconds, slot.Player?.DurationSeconds);
-        return slot.Player is { } player ? (player.Status, player.PositionSeconds, player.DurationSeconds) : null;
+        if (!slot.Ready && !slot.Request.IsStop) return ("Starting", null, null, false);
+        if (slot.Request.IsStop) return ("Ended", slot.Player?.PositionSeconds, slot.Player?.DurationSeconds, false);
+        return slot.Player is { } player ? (player.Status, player.PositionSeconds, player.DurationSeconds,
+            !_standby && !slot.Covered && slot.Surface.Connected && player.PresentationVisible(slot.Surface.Bounds)) : null;
     }
     internal void CancelPending(string display, string requestId)
     {

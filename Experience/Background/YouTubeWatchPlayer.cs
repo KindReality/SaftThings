@@ -181,6 +181,8 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
         }
     }
 
+    public bool PresentationVisible(Rectangle bounds) => !_interactive || _browser.PresentationVisible(bounds);
+
     public bool FocusInteractive()
     {
         lock (_visibility)

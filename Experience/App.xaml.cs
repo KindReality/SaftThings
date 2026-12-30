@@ -79,7 +79,10 @@ public partial class App : System.Windows.Application
             var machineRelease = sharedRelease + "." + Environment.MachineName;
             var updateSource = System.IO.File.Exists(System.IO.Path.Combine(machineRelease, "build-manifest.sha256"))
                 ? machineRelease : sharedRelease;
-            _updates = new PhotoBooth.Updates.BuildUpdateMonitor("Experience", updateSource) { DeferAutomaticRestart = () => _host.InStandby };
+            _updates = new PhotoBooth.Updates.BuildUpdateMonitor("Experience", updateSource)
+            {
+                DeferAutomaticRestart = () => _host.InStandby || _host.LiveUpdateProtected
+            };
             _stallRecovery = new(() => _host.RendererHealth, () => _host.RecoveryOptions, () => _updates.RequestRestart());
             _updates.ManualRestartFailed += _ => _stallRecovery?.RestartFailed();
             _updates.ManualRestartFailed += reason => Dispatcher.BeginInvoke(new Action(() => _host?.ReportRestartFailure(reason)));

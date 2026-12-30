@@ -24,6 +24,7 @@ internal interface IYouTubePlayer : IAsyncDisposable
     Task WaitPlayingAsync(CancellationToken cancellation);
     void Stage(Rectangle bounds);
     bool Place(Rectangle bounds, nint experience);
+    bool PresentationVisible(Rectangle bounds) => true;
     void Update(bool loop, bool mute, double volume);
     void SetPaused(bool paused);
     void Restart();

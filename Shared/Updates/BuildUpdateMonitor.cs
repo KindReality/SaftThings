@@ -60,15 +60,16 @@ public sealed class BuildUpdateMonitor : IAsyncDisposable
             {
                 await Task.Delay(TimeSpan.FromSeconds(1), _stop.Token).ConfigureAwait(false);
                 if (File.Exists(_manualMode)) { _stability.Reset(); continue; }
-                if (DeferAutomaticRestart() || !_watchBuild || clock.Elapsed < retryAt) continue;
+                if (DeferAutomaticRestart()) { _stability.Reset(); continue; }
+                if (!_watchBuild || clock.Elapsed < retryAt) continue;
                 // Script-only changes are updates too. The manifest is published last.
                 var manifest = File.ReadAllText(Path.Combine(_source, BuildUpdatePackage.ManifestName));
                 var candidate = BuildUpdatePackage.Hash(Path.Combine(_source, BuildUpdatePackage.ManifestName));
                 if (candidate == _running) { _stability.Reset(); _lastWarning = null; continue; }
                 if (!_stability.IsReady(candidate + manifest, clock.Elapsed)) continue;
                 BuildUpdatePackage.Verify(_source, _application, manifest);
-                await LaunchRestartAsync(manual: false, restartExperience: false, candidate).ConfigureAwait(false);
-                retryAt = clock.Elapsed + TimeSpan.FromSeconds(60);
+                if (await LaunchRestartAsync(manual: false, restartExperience: false, candidate).ConfigureAwait(false))
+                    retryAt = clock.Elapsed + TimeSpan.FromSeconds(60);
                 _stability.Reset();
             }
             catch (OperationCanceledException) when (_stop.IsCancellationRequested) { break; }
@@ -106,13 +107,14 @@ public sealed class BuildUpdateMonitor : IAsyncDisposable
         }
     }
 
-    private async Task LaunchRestartAsync(bool manual, bool restartExperience, string candidate)
+    private async Task<bool> LaunchRestartAsync(bool manual, bool restartExperience, string candidate)
     {
         await _restartGate.WaitAsync(_stop.Token).ConfigureAwait(false);
         try
         {
             _stop.Token.ThrowIfCancellationRequested();
-            if (!manual && File.Exists(_manualMode)) return;
+            // A Live session can start while the network package is being verified.
+            if (!manual && (File.Exists(_manualMode) || DeferAutomaticRestart())) return false;
             var script = Path.Combine(_runtime, _application == "Controller" ? "Restart-Controller.ps1" : "Restart-Experience.ps1");
             if (!File.Exists(script)) throw new IOException("Local restart script is missing. Run install.cmd to repair it.");
             var start = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
@@ -138,6 +140,7 @@ public sealed class BuildUpdateMonitor : IAsyncDisposable
             Telemetry.Warning(manual ? "ApplicationRestartFailed" : "BuildUpdateRestartFailed",
                 new { process.ExitCode, Log = Path.Combine(_runtime, "logs", "UpdateRestart.log") });
             if (manual) ManualRestartFailed?.Invoke("The restart script exited before the application closed. Check UpdateRestart.log.");
+            return true;
         }
         finally { _restartGate.Release(); }
     }
