@@ -25,6 +25,7 @@ public sealed record ExperienceRequest
     public string Value { get; init; } = "";
     public bool Loop { get; init; }
     public double? PlaybackSpeed { get; init; }
+    internal int? StartPositionMs { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] public double EffectivePlaybackSpeed => PlaybackSpeed ?? 1;
     public string? Command { get; init; }
     public string? VisualType { get; init; }

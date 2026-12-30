@@ -226,16 +226,16 @@ internal sealed partial class SpotifyPlaybackClient
     }
 
     internal async Task<SpotifyPlayback> PlayLiveTrackAsync(LiveTrack track, string host, CancellationToken token,
-        double positionSeconds = 0, Action? beforeSubmission = null)
+        double? positionSeconds = null, Action? beforeSubmission = null)
     {
         var id = track.Id;
         if (!IsSpotifyId(id)) throw new ArgumentException("Invalid Spotify track ID.");
         var player = await ActivateLocalDeviceAsync(host, token, requireComputer: true, preservePlaying: true);
         if (player.Playing)
         {
-            if (await VerifyLiveRecordingAsync(track, player, token, acceptRemaster: true) is { } alreadyPlaying)
+            if (!positionSeconds.HasValue && await VerifyLiveRecordingAsync(track, player, token, acceptRemaster: true) is { } alreadyPlaying)
                 return alreadyPlaying;
-            throw new InvalidOperationException("Spotify is already playing another song; waiting for it to finish.");
+            throw new InvalidOperationException("Spotify is already playing; waiting for it to finish.");
         }
         var session = await ConnectedAsync(token);
         var device = Uri.EscapeDataString(player.DeviceId!);
@@ -261,9 +261,9 @@ internal sealed partial class SpotifyPlaybackClient
             throw new InvalidOperationException("Spotify playback could not be verified immediately before starting.");
         if (latest.Playing)
         {
-            if (await VerifyLiveRecordingAsync(track, latest, token, acceptRemaster: true) is { } alreadyPlaying)
+            if (!positionSeconds.HasValue && await VerifyLiveRecordingAsync(track, latest, token, acceptRemaster: true) is { } alreadyPlaying)
                 return alreadyPlaying;
-            throw new InvalidOperationException("Spotify began playing another song; waiting for it to finish.");
+            throw new InvalidOperationException("Spotify began playing; waiting for it to finish.");
         }
         if (latest.DeviceVolumePercent is < 100)
             throw new InvalidOperationException($"Spotify did not confirm 100% playback volume on {host}.");
@@ -272,7 +272,7 @@ internal sealed partial class SpotifyPlaybackClient
         // after this point is ambiguous and cannot authorize a second start.
         beforeSubmission?.Invoke();
         using (var response = await SendSpotifyAsync(session, HttpMethod.Put, "/me/player/play?device_id=" + device,
-            JsonSerializer.Serialize(new { uris = new[] { "spotify:track:" + id }, position_ms = (int)Math.Round(Math.Clamp(positionSeconds, 0, 86400) * 1000) }), token)) RequireSuccess(response);
+            JsonSerializer.Serialize(new { uris = new[] { "spotify:track:" + id }, position_ms = (int)Math.Round(Math.Clamp(positionSeconds ?? 0, 0, 86400) * 1000) }), token)) RequireSuccess(response);
         string? checkedTrack = null;
         for (var check = 0; check < 10; check++)
         {

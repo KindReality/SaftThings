@@ -149,6 +149,16 @@ internal static class BackgroundChecks
         manager.Handle(surface, Control("pause", "audio"));
         manager.Handle(surface, Control("resume", "audio"));
         Check(!players[8].Paused && !players[8].Muted, "Pause and resume preserve the YouTube audio setting.");
+        var rewind = audio with { RequestId = "audio-rewind", StartPositionMs = 0 };
+        manager.Handle(surface, rewind);
+        await Until(() => players.Count == 10);
+        Check(players[9].Watch && players[9].Request.StartPositionMs == 0 && players[9].Request.Mute &&
+              players[9].Places == 0 && !players[8].Disposed,
+            "An explicit YouTube cue stages a new muted watch player, even for the same recording.");
+        players[9].Playing.TrySetResult();
+        await Until(() => reports.Contains(("audio-rewind", "youtube.playing")));
+        Check(!players[9].Muted && players[9].Places == 1 && players[8].Disposed,
+            "Only confirmed cued playback replaces the earlier player and restores its requested audio.");
     }
     private sealed class Surface : IBackgroundSurface
     {

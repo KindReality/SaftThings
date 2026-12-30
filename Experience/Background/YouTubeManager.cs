@@ -77,14 +77,15 @@ internal sealed class YouTubeManager(
                 if (action == "restart" && slot.LastPlay is { } last)
                 {
                     BeginChange(slot, last with { Command = "play", Source = request.Source, RequestId = request.RequestId,
-                        Context = request.Context, Chain = request.Chain, CorrelationId = request.CorrelationId, Priority = request.Priority });
+                        Context = request.Context, Chain = request.Chain, CorrelationId = request.CorrelationId, Priority = request.Priority,
+                        StartPositionMs = null });
                     return;
                 }
                 Telemetry.Warning("YouTubeControlIgnored", new { surface.DisplayName, Command = action, Reason = "No active YouTube playback" }, request.RequestId);
                 return;
             }
             slot.Paused = action == "pause";
-            // A pending source will start at zero and pick up the desired pause state.
+            // A pending source starts at its requested position and picks up the desired pause state.
             // Never send these controls to an older browser still being faded out.
             if (slot.Change is null || slot.Ready)
             {
@@ -153,13 +154,16 @@ internal sealed class YouTubeManager(
 
             var playerSettings = live || request.Source == "NexusHA" ? settings.YouTube with
                 { ReadyTimeoutSeconds = Math.Min(20, settings.YouTube.ReadyTimeoutSeconds) } : settings.YouTube;
+            // The owned watch page can confirm an exact pre-reveal cue. Leave ordinary
+            // requests on the existing embed-first path.
+            watchPage = request.StartPositionMs.HasValue;
             var bank = StagingBank(slot, watchPage);
             candidate = CreateStagedPlayer(slot, request, playerSettings, watchPage, bank);
             try
             {
                 await WaitForPlaybackAsync(candidate, playerSettings, token);
             }
-            catch (YouTubeEmbedException error) when (error.EmbeddingDisabled && !token.IsCancellationRequested)
+            catch (YouTubeEmbedException error) when (!watchPage && error.EmbeddingDisabled && !token.IsCancellationRequested)
             {
                 await DisposePlayerAsync(candidate, slot);
                 candidate = null;

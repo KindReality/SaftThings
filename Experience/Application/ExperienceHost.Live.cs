@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -20,6 +21,7 @@ internal sealed partial class ExperienceHost
     private const string LiveSpotifyStillPlaying = "Spotify is still playing on BETA.";
     private string? _liveVisibleVideoRequest;
     private bool _liveStartPossiblySubmitted;
+    private bool _liveStartRequiresSubmission;
     private LiveTrack? _liveTrack;
     private string _livePhase = "idle";
     private double? _livePosition;
@@ -203,17 +205,31 @@ internal sealed partial class ExperienceHost
         }, "Live media command");
     }
 
+    internal static (string ItemId, string MediaId, int? PositionMs) ParseLiveStart(string value, bool youtube = false,
+        bool allowPosition = true)
+    {
+        const int maximumPositionMs = 86_400_000;
+        var parts = value.Split(':', 4);
+        var positionMs = 0;
+        if (parts.Length is not (2 or 3) || !Guid.TryParseExact(parts[0], "N", out _) ||
+            !Regex.IsMatch(parts[1], youtube ? @"\A[A-Za-z0-9_-]{11}\z" : @"\A[A-Za-z0-9]{22}\z") ||
+            parts.Length == 3 && (!allowPosition || !Regex.IsMatch(parts[2], @"\A[0-9]{1,8}\z") ||
+                !int.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out positionMs) ||
+                positionMs > maximumPositionMs))
+            throw new ArgumentException(youtube ? "Invalid Live music video." : "Invalid Live request.");
+        return (parts[0], parts[1], parts.Length == 3 ? positionMs : null);
+    }
+
     private async Task StartLiveSpotifyAsync(string value, SpotifyPlaybackClient spotify, CancellationToken token)
     {
-        var parts = value.Split(':', 2);
-        if (parts.Length != 2 || !Guid.TryParseExact(parts[0], "N", out _)) throw new ArgumentException("Invalid Live request.");
-        if (_liveItemId == parts[0])
+        var (itemId, trackId, positionMs) = ParseLiveStart(value);
+        if (_liveItemId == itemId)
         {
             if (_livePhase != "waiting") return;
             await ReadLiveSpotifyStateAsync(spotify, token);
             if (_livePhase != "waiting") return;
         }
-        if (_liveItemId != null && _liveItemId != parts[0] && _livePhase is not ("ended" or "abandoned"))
+        if (_liveItemId != null && _liveItemId != itemId && _livePhase is not ("ended" or "abandoned"))
         {
             await ReadLiveSpotifyStateAsync(spotify, token);
             // A recovered single-track session may report a stopped recording
@@ -221,26 +237,30 @@ internal sealed partial class ExperienceHost
             // provider read confirms there is no actively playing song.
             if (_livePhase is not ("ended" or "abandoned") && !(_livePhase == "paused" && _livePosition is <= 1)) return;
         }
-        var track = await spotify.LiveTrackAsync(parts[1], token);
-        if (await RecoverLiveSpotifyAsync(parts[0], track, false, spotify, token)) return;
+        var track = await spotify.LiveTrackAsync(trackId, token);
+        var position = positionMs / 1000d;
+        if (position > 0 && track.DurationSeconds > 0 && position >= track.DurationSeconds)
+            throw new ArgumentException("The Live playback position is beyond the recording.");
+        if (position is null && await RecoverLiveSpotifyAsync(itemId, track, false, spotify, token)) return;
         var playback = await spotify.ReadAsync(token);
         if (playback is null) throw new InvalidOperationException("Spotify playback could not be verified.");
         // Never transfer or start playback over an existing song. A new request
         // may wait until the provider confirms the previous song has finished.
-        _liveItemId = parts[0];
+        _liveItemId = itemId;
         _liveTrack = track;
         _liveProvider = "spotify";
         _liveDeviceId = _liveConfirmedTrackId = null;
         _livePosition = _liveDuration = null;
         _liveExpectedEnd = _liveMissingSince = null;
         _liveStartPossiblySubmitted = false;
+        _liveStartRequiresSubmission = position.HasValue;
         if (playback.Playing)
         {
             _livePhase = "unconfirmed";
             return;
         }
         _livePhase = "starting";
-        await PlayOnBetaAsync(spotify, track, 0, token);
+        await PlayOnBetaAsync(spotify, track, position, token);
     }
 
     private async Task RecoverLiveItemAsync(string value, SpotifyPlaybackClient spotify, CancellationToken token)
@@ -258,6 +278,7 @@ internal sealed partial class ExperienceHost
         _liveDeviceId = _liveConfirmedTrackId = null;
         _livePosition = _liveDuration = null;
         _liveExpectedEnd = _liveMissingSince = null;
+        _liveStartRequiresSubmission = false;
         // A persisted Live item may already have reached Spotify before this
         // process restarted. Recover by observation only.
         _liveStartPossiblySubmitted = true;
@@ -291,6 +312,7 @@ internal sealed partial class ExperienceHost
     private void ObserveLivePlayback(LiveTrack track, SpotifyPlayback playback)
     {
         _liveStartPossiblySubmitted = true;
+        _liveStartRequiresSubmission = false;
         var completed = !playback.Playing && _liveExpectedEnd is { } end &&
             DateTimeOffset.UtcNow >= end && playback.PositionSeconds is <= 1;
         _liveDeviceId = playback.DeviceId;
@@ -348,7 +370,7 @@ internal sealed partial class ExperienceHost
         });
     }
 
-    private async Task PlayOnBetaAsync(SpotifyPlaybackClient spotify, LiveTrack track, double position, CancellationToken token)
+    private async Task PlayOnBetaAsync(SpotifyPlaybackClient spotify, LiveTrack track, double? position, CancellationToken token)
     {
         try
         {
@@ -408,7 +430,8 @@ internal sealed partial class ExperienceHost
                 actualLinkedFromId = recovered.LinkedFromId;
                 actualIsrc = recovered.Isrc;
             }
-            if (correctDevice && correctTrack && (playback!.Playing || _liveConfirmedTrackId is not null || playback.PositionSeconds > 1))
+            if (correctDevice && correctTrack && (!_liveStartRequiresSubmission || _liveStartPossiblySubmitted) &&
+                (playback!.Playing || _liveConfirmedTrackId is not null || playback.PositionSeconds > 1))
             {
                 ObserveLivePlayback(track, playback!);
             }
@@ -485,6 +508,7 @@ internal sealed partial class ExperienceHost
         _liveConfirmedTrackId = null;
         _liveTrack = null;
         _liveStartPossiblySubmitted = false;
+        _liveStartRequiresSubmission = false;
         _livePhase = "idle";
         _livePosition = null;
         _liveDuration = null;
@@ -501,13 +525,11 @@ internal sealed partial class ExperienceHost
 
     private async Task StartLiveVideoAsync(string value, string requestId, bool audio, CancellationToken token)
     {
-        var parts = value.Split(':', 2);
-        if (parts.Length != 2 || !Guid.TryParseExact(parts[0], "N", out _) ||
-            !Regex.IsMatch(parts[1], @"\A[A-Za-z0-9_-]{11}\z")) throw new ArgumentException("Invalid Live music video.");
-        if (_liveItemId == parts[0] && _liveVideoAttempt == parts[1] && (_liveProvider == "youtube") == audio) return;
+        var (itemId, videoId, positionMs) = ParseLiveStart(value, youtube: true, allowPosition: audio);
+        if (_liveItemId == itemId && _liveVideoAttempt == videoId && (_liveProvider == "youtube") == audio) return;
         if (_standby) throw new InvalidOperationException("Beta Experience is in standby.");
         if (!audio && (_liveDisplay is null || _spotifySessionDisplay != _liveDisplay || _spotifyApplication.ProcessIds().Length == 0))
-            await PrepareLiveSpotifyAsync(parts[0], token);
+            await PrepareLiveSpotifyAsync(itemId, token);
         var display = _liveDisplay ?? StreamingCatalog.Load().Display(_options,
             System.Windows.Forms.Screen.AllScreens.Select(screen => screen.DeviceName).ToArray());
         var surface = _displays.Select(display) ?? throw new InvalidOperationException("Beta display is unavailable.");
@@ -515,9 +537,9 @@ internal sealed partial class ExperienceHost
         await _spotifyViewGate.WaitAsync(token);
         try
         {
-            _liveItemId = parts[0];
+            _liveItemId = itemId;
             _liveDisplay = display;
-            _liveVideoAttempt = parts[1];
+            _liveVideoAttempt = videoId;
             _liveVideoFailure = null;
             _liveVideoRequest = requestId;
             if (audio)
@@ -529,8 +551,9 @@ internal sealed partial class ExperienceHost
             }
             _youtube.Handle(surface, new ExperienceRequest
             {
-                Experience = "youtube", Command = "play", Value = parts[1], DisplayName = display,
+                Experience = "youtube", Command = "play", Value = videoId, DisplayName = display,
                 RequestId = requestId, Source = audio ? "NexusLiveAudio" : "NexusLive", Loop = false, Mute = !audio,
+                StartPositionMs = positionMs,
             });
             if (!_youtube.Owns(display, requestId))
             {

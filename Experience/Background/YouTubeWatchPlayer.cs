@@ -16,16 +16,17 @@ internal sealed class YouTubeWatchException(string message) : InvalidOperationEx
 internal sealed record YouTubeWatchSample(bool Target, bool Video, bool Advertisement, bool Error, bool Fullscreen,
     bool Paused, bool Ended, bool MediaReady, double Position, bool Restarted,
     string Page = "unknown", bool Player = false, double? Duration = null, bool NativeFullscreen = false,
-    string? FullscreenRequest = null);
+    string? FullscreenRequest = null, bool CueReady = false, bool CueOutOfRange = false);
 
 // An HTML element existing on the watch page is insufficient: wait for the requested
 // non-advertisement video to advance in fullscreen, and detect a later stall or stop.
-internal sealed class YouTubeWatchPlayback
+internal sealed class YouTubeWatchPlayback(int? startPositionMs = null)
 {
     private double? _previous;
     private TimeSpan _lastProgress;
     internal bool Ready { get; private set; }
     internal bool Ended { get; private set; }
+    internal int? PendingStartPositionMs { get; private set; } = startPositionMs;
 
     internal string NotReadyReason(YouTubeWatchSample? sample)
     {
@@ -40,6 +41,7 @@ internal sealed class YouTubeWatchPlayback
         };
         if (!sample.Player) return "YouTube watch page did not initialize its player.";
         if (sample.Advertisement) return "YouTube was still showing an advertisement.";
+        if (PendingStartPositionMs.HasValue) return "YouTube did not confirm the requested start position.";
         if (!sample.Video || !sample.MediaReady) return "YouTube did not load a playable video stream.";
         if (sample.Paused) return "YouTube video remained paused.";
         if (!sample.Fullscreen) return "The YouTube player did not fill the owned display window.";
@@ -52,6 +54,14 @@ internal sealed class YouTubeWatchPlayback
         if (sample.Error) throw new YouTubeWatchException("YouTube watch playback is unavailable.");
         if (Ready && (!sample.Target || sample.Advertisement || (!paused && !sample.Fullscreen)))
             throw new YouTubeWatchException("YouTube left the requested video presentation.");
+        if (PendingStartPositionMs is { } positionMs)
+        {
+            if (!sample.Target || !sample.Video || sample.Advertisement) return;
+            if (sample.CueOutOfRange) throw new YouTubeWatchException("The Live playback position is beyond the video.");
+            if (!sample.CueReady || !double.IsFinite(sample.Position) || Math.Abs(sample.Position - positionMs / 1000d) > 0.5)
+                return;
+            PendingStartPositionMs = null;
+        }
         if (sample.Target && sample.Video && !sample.Advertisement && sample.Ended && !loop)
         {
             if (!Ready) throw new YouTubeWatchException("YouTube video ended before playback was confirmed.");
@@ -129,7 +139,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
         // The manager also has its own readiness timeout. Complete our diagnostic
         // first, leaving time for the manager to report the classified failure.
         var readySeconds = Math.Max(0.25, options.ReadyTimeoutSeconds - 0.25);
-        _worker = Task.Run(() => MonitorAsync(profile, video.Id, request.RequestId, readySeconds, _stop.Token));
+        _worker = Task.Run(() => MonitorAsync(profile, video.Id, request.RequestId, readySeconds, request.StartPositionMs, _stop.Token));
     }
 
     public Task WaitPlayingAsync(CancellationToken cancellation) => _playing.Task.WaitAsync(cancellation);
@@ -174,11 +184,12 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
         }
     }
 
-    private async Task MonitorAsync(string profile, string videoId, string? requestId, double readySeconds, CancellationToken token)
+    private async Task MonitorAsync(string profile, string videoId, string? requestId, double readySeconds, int? startPositionMs,
+        CancellationToken token)
     {
         var watch = Stopwatch.StartNew();
         var deadline = DateTimeOffset.UtcNow.AddSeconds(readySeconds);
-        var playback = new YouTubeWatchPlayback();
+        var playback = new YouTubeWatchPlayback(startPositionMs);
         using var readiness = CancellationTokenSource.CreateLinkedTokenSource(token);
         readiness.CancelAfter(TimeSpan.FromSeconds(readySeconds));
         var startupToken = readiness.Token;
@@ -230,7 +241,8 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
                     using var result = await control.CallAsync("Runtime.evaluate", new
                     {
                         expression = WatchExpression(videoId, paused, settings.Loop, settings.Restart != restart, settings.Mute,
-                            settings.Volume, fullscreen && !_standby && !_disposed, preferFullscreenButton: fullscreenButtonPressed is null),
+                            settings.Volume, playback.PendingStartPositionMs, fullscreen && !_standby && !_disposed,
+                            preferFullscreenButton: fullscreenButtonPressed is null),
                         returnByValue = true,
                         userGesture = true
                     }, phaseToken);
@@ -312,7 +324,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
         """;
 
     private static string WatchExpression(string videoId, bool paused, bool loop, bool restart, bool mute, double volume,
-        bool requestFullscreen, bool preferFullscreenButton) => $$"""
+        int? startPositionMs, bool requestFullscreen, bool preferFullscreenButton) => $$"""
         (()=>{
             const sample={target:false,player:false,video:false,advertisement:false,error:false,fullscreen:false,
                 paused:true,ended:false,mediaReady:false,position:0,restarted:false,page:'other'};
@@ -360,8 +372,20 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
             const silence={{(mute ? "true" : "false")}}||sample.advertisement||!sample.fullscreen;
             globalThis.__saftWatchMutePending=silence;
             video.muted=silence;video.volume=silence?0:{{JsonSerializer.Serialize(Math.Clamp(volume / 100, 0, 1))}};video.loop={{(loop ? "true" : "false")}};
-            if({{(restart ? "true" : "false")}}&&!sample.advertisement&&video.readyState>0){video.currentTime=0;sample.restarted=true;}
-            if({{(paused ? "true" : "false")}}){if(!video.paused)video.pause();}
+            const cueMs={{JsonSerializer.Serialize(startPositionMs)}};
+            let waitForCue=false;
+            if(cueMs!==null&&!sample.advertisement&&video.readyState>0&&Number.isFinite(video.duration)&&video.duration>0){
+                const cue=cueMs/1000;
+                sample.cueOutOfRange=cue>=video.duration;
+                const inRange=Array.from({length:video.seekable.length},(_,i)=>i)
+                    .some(i=>cue>=video.seekable.start(i)&&cue<=video.seekable.end(i));
+                if(!sample.cueOutOfRange&&!video.seeking&&Math.abs(video.currentTime-cue)>0.15&&inRange)
+                    video.currentTime=cue;
+                sample.cueReady=!sample.cueOutOfRange&&!video.seeking&&Math.abs(video.currentTime-cue)<=0.15;
+                waitForCue=!sample.cueReady&&(sample.cueOutOfRange||video.seeking||inRange);
+            }
+            if(cueMs===null&&{{(restart ? "true" : "false")}}&&!sample.advertisement&&video.readyState>0){video.currentTime=0;sample.restarted=true;}
+            if({{(paused ? "true" : "false")}}||waitForCue){if(!video.paused)video.pause();}
             else if(video.paused&&!video.ended){video.play().catch(()=>{});}
             sample.mediaReady=video.readyState>=2&&video.videoWidth>0&&video.videoHeight>0;
             sample.error=!!video.error;

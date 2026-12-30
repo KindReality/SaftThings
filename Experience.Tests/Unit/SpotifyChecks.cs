@@ -34,6 +34,7 @@ internal static class SpotifyChecks
         Check(!YouTubeMusicLookup.Matches(musicVideoTrack, "White Town - Your Woman (Official Video)", "Unofficial upload"),
             "An unofficial upload is not preferred as a music visual.");
         await KaraokeMetadataChecks();
+        LiveStartPositions();
         await RecordingChecks();
         await ClientChecks();
         await MonitorChecks();
@@ -133,6 +134,36 @@ internal static class SpotifyChecks
         Check(missing.Length == 0 && handler.Methods.Count == 5, "An empty search skips the details request.");
     }
 
+    private static void LiveStartPositions()
+    {
+        const string item = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const string track = "BBBBBBBBBBBBBBBBBBBBBB";
+        const string video = "ABC_dEf12-3";
+        Check(ExperienceHost.ParseLiveStart(item + ":" + track).PositionMs is null &&
+              ExperienceHost.ParseLiveStart(item + ":" + track + ":0").PositionMs == 0 &&
+              ExperienceHost.ParseLiveStart(item + ":" + track + ":17125").PositionMs == 17125 &&
+              ExperienceHost.ParseLiveStart(item + ":" + track + ":86400000").PositionMs == 86400000,
+            "Live start offsets preserve legacy requests and distinguish explicit zero from an absent position.");
+        Check(ExperienceHost.ParseLiveStart(item + ":" + video + ":20450", youtube: true).PositionMs == 20450,
+            "Owned YouTube audio accepts the same validated millisecond offset.");
+        foreach (var suffix in new[] { ":", ":-1", ":+1", ": 1", ":1.5", ":86400001", ":100000000", ":1:2" })
+        {
+            try
+            {
+                ExperienceHost.ParseLiveStart(item + ":" + track + suffix);
+                throw new Exception("Invalid Live offset was accepted.");
+            }
+            catch (ArgumentException) { }
+        }
+        try
+        {
+            ExperienceHost.ParseLiveStart(item + ":" + video + ":0", youtube: true, allowPosition: false);
+            throw new Exception("Muted Live visual unexpectedly accepted an offset.");
+        }
+        catch (ArgumentException) { }
+        Check(true, "Malformed offsets and positions on the muted visual path are rejected.");
+    }
+
     private static void OutputRecoveryChecks()
     {
         var now = DateTimeOffset.UtcNow;
@@ -168,9 +199,9 @@ internal static class SpotifyChecks
             external_ids = new { isrc = recording }, linked_from = new { id = linked }
         });
         string Player(string id, string? recording, string? linked = null, string deviceId = "beta", string deviceType = "Computer",
-            bool playing = true, string deviceName = "BETA", int volume = 100) => JsonSerializer.Serialize(new
+            bool playing = true, string deviceName = "BETA", int volume = 100, int progressMs = 17000) => JsonSerializer.Serialize(new
         {
-            is_playing = playing, currently_playing_type = "track", progress_ms = 17000, repeat_state = "off", shuffle_state = false,
+            is_playing = playing, currently_playing_type = "track", progress_ms = progressMs, repeat_state = "off", shuffle_state = false,
             item = new { uri = "spotify:track:" + id, name = "Your Woman", external_ids = new { isrc = recording }, linked_from = new { id = linked } },
             device = new { id = deviceId, name = deviceName, type = deviceType, is_active = true, is_restricted = false, volume_percent = volume }
         });
@@ -305,6 +336,41 @@ internal static class SpotifyChecks
             confirmed = await client.PlayLiveTrackAsync(selected, "BETA", default, beforeSubmission: () => submitted = true);
             Check(!submitted && SpotifyPlayback.TrackId(confirmed.ItemId) == actual && handler.Replies.Count == 0,
                 "Live leaves a natural transition alone and skips a volume write when Spotify already reports 100%.");
+            const string betaDevice = """{"devices":[{"id":"beta","name":"BETA","type":"Computer","is_active":true,"is_restricted":false}]}""";
+            foreach (var offsetMs in new[] { 0, 17125 })
+            {
+                handler.Replies.Enqueue(_ => Json(betaDevice));
+                handler.Replies.Enqueue(_ => Json(Player(original, isrc, playing: false)));
+                handler.Replies.Enqueue(_ => Json(Player(original, isrc, playing: false)));
+                handler.Replies.Enqueue(request =>
+                {
+                    using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+                    Check(request.Method == HttpMethod.Put && request.RequestUri!.PathAndQuery == "/v1/me/player/play?device_id=beta" &&
+                          body.RootElement.GetProperty("uris")[0].GetString() == "spotify:track:" + original &&
+                          body.RootElement.GetProperty("position_ms").GetInt32() == offsetMs,
+                        "Timed Live playback selects the exact track, device, and position in the same request.");
+                    return new(HttpStatusCode.NoContent);
+                });
+                handler.Replies.Enqueue(_ => Json(Player(original, isrc, progressMs: offsetMs)));
+                confirmed = await client.PlayLiveTrackAsync(selected, "BETA", default, positionSeconds: offsetMs / 1000d);
+                Check(confirmed.PositionSeconds == offsetMs / 1000d && handler.Replies.Count == 0,
+                    "Timed Live playback verifies the requested recording after one start and no separate seek.");
+            }
+            handler.Replies.Enqueue(_ => Json(betaDevice));
+            handler.Replies.Enqueue(_ => Json(Player(original, isrc, playing: false)));
+            handler.Replies.Enqueue(_ => Json(Player(original, isrc)));
+            submitted = false;
+            try
+            {
+                await client.PlayLiveTrackAsync(selected, "BETA", default, positionSeconds: 0,
+                    beforeSubmission: () => submitted = true);
+                throw new Exception("Timed Live playback unexpectedly adopted an already playing track.");
+            }
+            catch (InvalidOperationException)
+            {
+                Check(!submitted && handler.Replies.Count == 0,
+                    "An explicit zero start neither adopts nor interrupts playback that began during preflight.");
+            }
             handler.Replies.Enqueue(_ => Json(Player(actual, null)));
             handler.Replies.Enqueue(request =>
             {

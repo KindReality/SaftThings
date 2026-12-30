@@ -44,6 +44,23 @@ internal static class YouTubeWatchChecks
         Check(diagnostic.NotReadyReason(Playing with { Advertisement = true }).Contains("advertisement"), "Advertisement is actionable.");
         Check(diagnostic.NotReadyReason(Playing with { Fullscreen = false }).Contains("owned display window"),
             "A player that does not fill the owned window is actionable.");
+        var cue = new YouTubeWatchPlayback(17500);
+        cue.Observe(Playing, TimeSpan.Zero, false, false);
+        cue.Observe(Playing with { Position = 2 }, TimeSpan.FromSeconds(1), false, false);
+        cue.Observe(Playing with { Advertisement = true, Position = 17.5, CueReady = true }, TimeSpan.FromSeconds(2), false, false);
+        Check(!cue.Ready && cue.PendingStartPositionMs == 17500, "Pre-cue progress and ads never confirm timed playback.");
+        cue.Observe(Playing with { Position = 5, CueReady = true }, TimeSpan.FromSeconds(3), false, false);
+        Check(!cue.Ready && cue.PendingStartPositionMs == 17500, "A cue report must match the requested position.");
+        cue.Observe(Playing with { Position = 17.5, CueReady = true }, TimeSpan.FromSeconds(4), false, false);
+        Check(!cue.Ready && cue.PendingStartPositionMs is null, "A confirmed cue still requires playback to advance.");
+        cue.Observe(Playing with { Position = 18 }, TimeSpan.FromSeconds(5), false, false);
+        Check(cue.Ready, "The verified video advances from the requested cue before reveal.");
+        var rewind = new YouTubeWatchPlayback(0);
+        rewind.Observe(Playing with { Position = 0, CueReady = true }, TimeSpan.Zero, false, false);
+        rewind.Observe(Playing with { Position = 0.25 }, TimeSpan.FromSeconds(1), false, false);
+        Check(rewind.Ready, "An explicit zero is an observed cue, rather than an absent initial position.");
+        Reject(() => new YouTubeWatchPlayback(17500).Observe(Playing with { CueOutOfRange = true }, TimeSpan.Zero, false, false),
+            "A cue beyond the current video must fail before reveal.");
         Console.WriteLine("PASS: YouTube watch fullscreen readiness, actual progress, pause, completion and failure detection.");
     }
 
