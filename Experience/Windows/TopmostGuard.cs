@@ -66,7 +66,8 @@ internal sealed class TopmostGuard : IDisposable
         if (_disposed || (!force && !_isActive()) || !IsWindowVisible(_handle) || IsIconic(_handle))
             return;
         if (_yieldToController && ConfigurationDialog.Active) return;
-        if (_yieldToController && PhotoBooth.Windows.ConfigurationShortcut.ControllerFocused)
+        if (_yieldToController && PhotoBooth.Windows.ConfigurationShortcut.ControllerFocused &&
+            !PhotoBooth.Windows.ConfigurationShortcut.ExperiencePresentsOn(_handle))
         {
             if (IsTopmostWindow(_handle)) ReleaseTopmost(_handle);
             return;

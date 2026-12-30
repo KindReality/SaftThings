@@ -108,7 +108,9 @@ internal static class BuildUpdateChecks
                 "if (!$AutomaticUpdate) { exit 2 }\n" +
                 "[IO.File]::AppendAllText((Join-Path $PSScriptRoot 'restart-requested.txt'), $SourceDirectory + [Environment]::NewLine)\nexit 1\n");
             await File.WriteAllTextAsync(Path.Combine(runtime, BuildUpdatePackage.ManifestName), string.Join('\n', required.Select(name => BuildUpdatePackage.Hash(Path.Combine(runtime, name)) + "|" + name)));
-            await using (var monitor = new BuildUpdateMonitor(application, source, runtime))
+            var liveSession = false;
+            await using (var monitor = new BuildUpdateMonitor(application, source, runtime)
+                         { DeferAutomaticRestart = () => Volatile.Read(ref liveSession) })
             {
                 await File.WriteAllTextAsync(Path.Combine(source, "appsettings.TEST.json"), "user edit");
                 await File.WriteAllTextAsync(Path.Combine(source, application + ".dll"), "version-two");
@@ -120,7 +122,11 @@ internal static class BuildUpdateChecks
                 var marker = Path.Combine(runtime, "restart-requested.txt");
                 await Task.Delay(7500);
                 if (File.Exists(marker)) throw new Exception("Restart was launched before dependencies finished syncing.");
+                Volatile.Write(ref liveSession, true);
                 await File.WriteAllTextAsync(dependency, "version-two");
+                await Task.Delay(6500);
+                if (File.Exists(marker)) throw new Exception("Restart interrupted an active Live session.");
+                Volatile.Write(ref liveSession, false);
                 var deadline = Stopwatch.StartNew();
                 while (!File.Exists(marker) && deadline.Elapsed < TimeSpan.FromSeconds(12)) await Task.Delay(100);
                 if (!File.Exists(marker) || !(await File.ReadAllTextAsync(marker)).Contains(source)) throw new Exception("DLL-only update did not request a restart with the correct source.");

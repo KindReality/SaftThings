@@ -102,8 +102,9 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
         var window = Window(); if (window == 0) return false;
         RemoveFrame(window);
         ShowWindowAsync(window, 4);
-        var after = PhotoBooth.Windows.ConfigurationShortcut.ControllerFocused || ConfigurationDialog.Active
-            ? experience : TopmostGuard.RaiseAfter(window, experience);
+        var controllerEditing = PhotoBooth.Windows.ConfigurationShortcut.ControllerFocused &&
+            !PhotoBooth.Windows.ConfigurationShortcut.ExperiencePresentsOn(window);
+        var after = controllerEditing || ConfigurationDialog.Active ? experience : TopmostGuard.RaiseAfter(window, experience);
         var placed = SetWindowPos(window, after, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x4030);
         if (!placed) return false;
         _anchor = experience;
@@ -125,6 +126,17 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
         }
         return placed;
     }
+    internal bool PresentationVisible(Rectangle bounds)
+    {
+        var window = Window();
+        if (_standby || window == 0 || IsIconic(window)) return false;
+        _guard?.EnsureTopmost("ExternalPlayerVisibility");
+        return GetWindowRect(window, out var rect) &&
+            Math.Abs((long)rect.Left - bounds.Left) <= 8 && Math.Abs((long)rect.Top - bounds.Top) <= 8 &&
+            Math.Abs((long)rect.Right - bounds.Right) <= 8 && Math.Abs((long)rect.Bottom - bounds.Bottom) <= 8 &&
+            !PhotoBooth.Windows.ConfigurationShortcut.ControllerCovers(window, bounds);
+    }
+
     internal bool Focus()
     {
         if (_standby) return false;
@@ -166,7 +178,11 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
         }
         finally { _job.Dispose(); _process.Dispose(); _profileLock.Dispose(); }
     }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect { public int Left, Top, Right, Bottom; }
+
     private delegate bool Callback(nint window, nint state);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(nint window, out NativeRect bounds);
     [DllImport("user32.dll")] private static extern bool EnumWindows(Callback callback, nint state);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint pid);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint window);

@@ -18,6 +18,21 @@ internal sealed partial class ExperienceHost
     private string? _liveConfirmedTrackId, _liveQueuedForItemId, _liveQueuedTrackId;
     private bool _liveVideoVisible, _liveSpotifyWindowFallback;
     private bool _liveVideoStarted;
+    private volatile bool _liveUpdateProtected;
+    internal bool LiveUpdateProtected => _liveUpdateProtected;
+
+    private void SetLiveUpdateProtection(bool active)
+    {
+        if (_liveUpdateProtected == active) return;
+        _liveUpdateProtected = active;
+        _configurationShortcut.SetLiveSessionActive(active);
+    }
+
+    private void RefreshLiveUpdateProtection()
+    {
+        if (_liveGate.CurrentCount == 0) return;
+        SetLiveUpdateProtection(_liveItemId is not null || KaraokePhase(_karaoke) is "opening" or "playing");
+    }
     private const string LiveSpotifyStillPlaying = "Spotify is still playing on BETA.";
     private string? _liveVisibleVideoRequest;
     private bool _liveStartPossiblySubmitted;
@@ -57,7 +72,10 @@ internal sealed partial class ExperienceHost
                     {
                         if (message.IsExpired(DateTimeOffset.UtcNow)) throw new InvalidOperationException("Live media request expired.");
                         if (action is "live_render_spotify" or "live_render_video" or "live_render_song" or "live_render_karaoke_start")
+                        {
+                            SetLiveUpdateProtection(true);
                             _spotifyOutputRecovery.Stop();
+                        }
                         if (action.StartsWith("live_render_karaoke_", StringComparison.Ordinal))
                         {
                             result = await HandleKaraokeAsync(action, value, offset, token);
@@ -126,6 +144,7 @@ internal sealed partial class ExperienceHost
                         try
                         {
                             if (message.IsExpired(DateTimeOffset.UtcNow)) throw new InvalidOperationException("Live media request expired.");
+                            if (action is "live_adopt" or "live_start" or "live_recover") SetLiveUpdateProtection(true);
                             if (action == "live_queue_next")
                             {
                                 var parts = value.Split(':', 2);
@@ -195,6 +214,7 @@ internal sealed partial class ExperienceHost
                 PhotoBooth.Diagnostics.Telemetry.Warning("LiveMediaCommandFailed", new { Action = action, Reason = error,
                     SpotifyRetryAt = spotifyRetryAt, SpotifyQuotaExceeded = spotifyQuotaExceeded }, message.RequestId);
             }
+            finally { RefreshLiveUpdateProtection(); }
             var reply = BroadcastEnvelope.Create(_options, "event", "*", new
             {
                 input = "streaming", @event = error is null ? "streaming.completed" : "streaming.failed",
@@ -787,7 +807,7 @@ internal sealed partial class ExperienceHost
         return new { itemId = _liveItemId, provider = _liveProvider, phase = _livePhase,
             positionSeconds = _liveProvider == "youtube" ? _livePosition : playback?.Position,
             durationSeconds = _liveProvider == "youtube" ? _liveDuration : playback?.Duration,
-            host = _options.EffectiveDeviceName, spotifyRunning, videoVisible = _liveVideoVisible,
+            host = _options.EffectiveDeviceName, spotifyRunning, videoVisible = _liveVideoVisible && playback?.Visible == true,
             deviceVerified = _liveProvider == "youtube" && _liveVideoStarted && _livePhase is "playing" or "paused" or "ended",
             spotifyViewReady, visualMode = _liveVideoVisible ? "youtube" : _spotifyInFront ? "spotify" : "gforce",
             videoAttempt = _liveVideoAttempt, videoFailure = _liveVideoFailure, videoStatus = playback?.Status,
@@ -798,7 +818,8 @@ internal sealed partial class ExperienceHost
     {
         var display = _liveDisplay;
         var request = _liveVideoRequest;
-        if (_liveVideoVisible) _displays.YieldToExternalPlayer(null);
+        var yieldedToPlayer = _liveVideoVisible;
+        var releasedVideo = false;
         _liveVideoRequest = null;
         _liveVideoAttempt = null;
         _liveVideoFailure = null;
@@ -808,14 +829,22 @@ internal sealed partial class ExperienceHost
         _liveItemId = _liveProvider = _liveDisplay = null;
         _livePhase = "idle";
         _livePosition = _liveDuration = null;
-        if (display is not null && request is not null && _youtube.Owns(display, request))
+        try
         {
-            await _youtube.ReleaseAsync(display, token, request);
-            if (!_youtube.Active(display))
+            if (display is not null && request is not null && _youtube.Owns(display, request))
             {
-                await _displays.AllowConfiguredBackgroundAsync(display);
-                if (_displays.Select(display) is { } surface) await ClearLiveFadeAsync(surface, display, token);
+                await _youtube.ReleaseAsync(display, token, request);
+                releasedVideo = true;
             }
+        }
+        finally
+        {
+            if (yieldedToPlayer) _displays.YieldToExternalPlayer(null);
+        }
+        if (releasedVideo && display is not null && !_youtube.Active(display))
+        {
+            await _displays.AllowConfiguredBackgroundAsync(display);
+            if (_displays.Select(display) is { } surface) await ClearLiveFadeAsync(surface, display, token);
         }
         if (display is not null && display == _spotifySessionDisplay)
             ReleaseSpotifyPresentation();

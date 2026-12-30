@@ -25,12 +25,14 @@ public sealed partial class MainWindow : Forms.Form, IPointSurface, IBackgroundS
         if(generation==_backgroundFadeGeneration) { _backgroundCovered=fadeOut; RefreshInputRegion(); }
     }
     private PresentationCurtain? _curtain;
+    private nint _claimedMonitor;
 
     async Task IBackgroundSurface.FadePresentationAsync(bool fadeOut, double seconds, CancellationToken token)
     {
         if (fadeOut && !_closing && _available) _curtain ??= new PresentationCurtain();
         if (_curtain is not { } curtain) return;
         curtain.Update(Bounds, CanShowCurtain);
+        RefreshPresentationClaim();
         await curtain.FadeAsync(fadeOut, seconds, token);
         if (!fadeOut) CloseCurtain();
     }
@@ -43,6 +45,17 @@ public sealed partial class MainWindow : Forms.Form, IPointSurface, IBackgroundS
     {
         _curtain?.Dispose();
         _curtain = null;
+        RefreshPresentationClaim();
+    }
+
+    private void RefreshPresentationClaim()
+    {
+        var monitor = CanShowCurtain && (_externalPlayerVisible || _curtain?.Visible == true)
+            ? PhotoBooth.Windows.ConfigurationShortcut.PresentationMonitor(Handle) : 0;
+        if (_claimedMonitor == monitor) return;
+        PhotoBooth.Windows.ConfigurationShortcut.SetPresentationClaim(_claimedMonitor, false);
+        PhotoBooth.Windows.ConfigurationShortcut.SetPresentationClaim(monitor, true);
+        _claimedMonitor = monitor;
     }
 
     private readonly System.Drawing.Icon _applicationIcon;
@@ -133,6 +146,7 @@ public sealed partial class MainWindow : Forms.Form, IPointSurface, IBackgroundS
         if (_standby == standby) return;
         _standby = standby;
         _curtain?.Update(Bounds, CanShowCurtain);
+        RefreshPresentationClaim();
         _renderer?.SetStandby(standby);
         _ledTools?.Renderer.SetStandby(standby);
         if (standby)
@@ -317,6 +331,7 @@ public sealed partial class MainWindow : Forms.Form, IPointSurface, IBackgroundS
                 });
             _available = false;
             _curtain?.Update(Bounds, false);
+            RefreshPresentationClaim();
             RefreshLedTools();
             return;
         }
@@ -326,6 +341,7 @@ public sealed partial class MainWindow : Forms.Form, IPointSurface, IBackgroundS
         var restored = !_available;
         _available = true;
         _curtain?.Update(Bounds, CanShowCurtain);
+        RefreshPresentationClaim();
         _renderer?.SetPresentationSuspended(WindowState == Forms.FormWindowState.Minimized);
         if (restored) _renderer?.SetDisplayAvailable(true);
         if (_renderer?.State == RendererState.Failed)

@@ -13,6 +13,9 @@ internal sealed class ConfigurationShortcut : Forms.NativeWindow, IDisposable
     private readonly uint _standby = RegisterWindowMessage("HomeTechnologies.Standby.v1");
     private readonly uint _minimize = RegisterWindowMessage("HomeTechnologies.MinimizeApplication.v1");
     private readonly uint _restoreTogether = RegisterWindowMessage("HomeTechnologies.RestoreApplications.v1");
+    private const string ControllerReceiver = "HomeTechnologies.Configuration.Controller";
+    private const string ExperienceReceiver = "HomeTechnologies.Configuration.Experience";
+    private const string LiveProperty = "HomeTechnologies.LiveSession";
     private const string StandbyProperty = "HomeTechnologies.Standby";
     private const string MinimizedTogetherProperty = "HomeTechnologies.MinimizedTogether";
     private readonly Action<bool>? _standbyReceived;
@@ -56,7 +59,50 @@ internal sealed class ConfigurationShortcut : Forms.NativeWindow, IDisposable
         if (standby) SetProp(Handle, StandbyProperty, 1); else RemoveProp(Handle, StandbyProperty);
         NotifyExperienceStandby(standby);
     }
-    public static bool ControllerInStandby => GetProp(FindWindow(null, "HomeTechnologies.Configuration.Controller"), StandbyProperty) != 0;
+    internal void SetLiveSessionActive(bool active)
+    {
+        if (active) SetProp(Handle, LiveProperty, 1);
+        else RemoveProp(Handle, LiveProperty);
+    }
+
+    internal static bool LiveSessionActive => GetProp(FindWindow(null, ExperienceReceiver), LiveProperty) != 0;
+
+    internal static nint PresentationMonitor(nint window) => MonitorFromWindow(window, 2); // MONITOR_DEFAULTTONEAREST
+
+    internal static void SetPresentationClaim(nint monitor, bool claimed)
+    {
+        var experience = FindWindow(null, ExperienceReceiver);
+        if (experience == 0 || monitor == 0) return;
+        var property = PresentationProperty(monitor);
+        if (claimed) SetProp(experience, property, 1);
+        else RemoveProp(experience, property);
+    }
+
+    internal static bool ExperiencePresentsOn(nint window)
+    {
+        var experience = FindWindow(null, ExperienceReceiver);
+        return experience != 0 && GetProp(experience, PresentationProperty(PresentationMonitor(window))) != 0;
+    }
+
+    private static string PresentationProperty(nint monitor) => $"HomeTechnologies.Presentation.{monitor:X}";
+
+    internal static bool ControllerCovers(nint window, System.Drawing.Rectangle bounds)
+    {
+        var receiver = FindWindow(null, ControllerReceiver);
+        if (receiver == 0) return false;
+        GetWindowThreadProcessId(receiver, out var controller);
+        var above = GetWindow(window, 3); // GW_HWNDPREV
+        for (var count = 0; above != 0 && count < 4096; count++, above = GetWindow(above, 3))
+        {
+            GetWindowThreadProcessId(above, out var owner);
+            if (owner == controller && IsWindowVisible(above) && !IsIconic(above) && GetWindowRect(above, out var rect) &&
+                bounds.IntersectsWith(System.Drawing.Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom)))
+                return true;
+        }
+        return false;
+    }
+
+    public static bool ControllerInStandby => GetProp(FindWindow(null, ControllerReceiver), StandbyProperty) != 0;
     public static bool ControllerMinimizedTogether => GetProp(FindWindow(null, "HomeTechnologies.Configuration.Controller"), MinimizedTogetherProperty) != 0;
     public static void NotifyExperienceStandby(bool standby)
     {
@@ -118,10 +164,19 @@ internal sealed class ConfigurationShortcut : Forms.NativeWindow, IDisposable
         if (_disposed) return; _disposed = true;
         _retry.Stop(); _retry.Dispose();
         RemoveProp(Handle, StandbyProperty);
+        RemoveProp(Handle, LiveProperty);
         RemoveProp(Handle, MinimizedTogetherProperty);
         if (_registered) UnregisterHotKey(Handle, HotkeyId);
         DestroyHandle();
     }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint window, uint flags);
+    [DllImport("user32.dll")] private static extern nint GetWindow(nint window, uint command);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint window);
+    [DllImport("user32.dll")] private static extern bool IsIconic(nint window);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(nint window, out NativeRect bounds);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint RegisterWindowMessage(string name);
     [DllImport("user32.dll")] private static extern bool RegisterHotKey(nint h, int id, uint modifiers, uint key);
     [DllImport("user32.dll")] private static extern bool UnregisterHotKey(nint h, int id);

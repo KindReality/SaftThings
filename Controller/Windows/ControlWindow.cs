@@ -51,7 +51,8 @@ internal sealed class ControlWindow : Form
     private bool _allowExit, _shutdownBoth, _restarting;
     private volatile bool _standby;
     private bool _paused, _minimizedTogether, _restoringWithoutActivation;
-    protected override bool ShowWithoutActivation => _restoringWithoutActivation;
+    protected override bool ShowWithoutActivation => _restoringWithoutActivation || _host is null ||
+        IsHandleCreated && PhotoBooth.Windows.ConfigurationShortcut.ExperiencePresentsOn(Handle);
     private bool? _lastConfigurationMode;
     private long _nextDisplayCheck;
     private string? _displayTarget, _unavailableDisplay;
@@ -72,7 +73,8 @@ internal sealed class ControlWindow : Form
         _trayIcon.DoubleClick += (_, _) => RestoreFromTray();
         ShowInTaskbar = true;
         Text = "Home Technologies • Controller";
-        TopMost = true;
+        // Resolve display ownership before the first visible frame.
+        TopMost = false;
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Segoe UI", 10);
         BackColor = DarkTheme.Background;
@@ -244,7 +246,10 @@ internal sealed class ControlWindow : Form
                 if (!PhotoBooth.Configuration.ApplicationPaths.IsPreview)
                     _configurationBackup = new(_path, PhotoBooth.Configuration.MachineConfigurationFiles.Resolve("Controller"),
                         json => Controller.Configuration.ControllerOptions.Parse(json, environment));
-                _updates = new PhotoBooth.Updates.BuildUpdateMonitor("Controller", source) { DeferAutomaticRestart = () => _standby };
+                _updates = new PhotoBooth.Updates.BuildUpdateMonitor("Controller", source)
+                {
+                    DeferAutomaticRestart = () => _standby || PhotoBooth.Windows.ConfigurationShortcut.LiveSessionActive
+                };
                 _updates.ManualRestartFailed += reason => { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(() => { _restarting = false; _host?.Log.Warning("ControllerRestartFailed", reason); RefreshState(); })); };
             }
             var controllerSource = PhotoBooth.Configuration.MachineConfigurationFiles.ApplicationDirectory("Controller");
@@ -289,6 +294,7 @@ internal sealed class ControlWindow : Form
         _showButton.Enabled = options.ConfigurationMode;
         if (!options.ConfigurationMode && (_editor is not null || _showEditor?.Visible == true)) ShowDashboard();
         ApplyDisplayPlacement(options);
+        RefreshPresentationOrder();
         if (leavingConfiguration)
         {
             MinimizeController();
@@ -343,6 +349,12 @@ internal sealed class ControlWindow : Form
                 _activity.Items.Add(new ListViewItem([entry.At.ToString("HH:mm:ss.fff"), entry.Level, entry.Message]));
             _activity.EndUpdate();
         }
+    }
+
+    private void RefreshPresentationOrder()
+    {
+        var topmost = !PhotoBooth.Windows.ConfigurationShortcut.ExperiencePresentsOn(Handle);
+        if (TopMost != topmost) TopMost = topmost;
     }
 
     private void ApplyDisplayPlacement(ControllerOptions options)
@@ -414,7 +426,11 @@ internal sealed class ControlWindow : Form
             Show();
             _trayIcon.Visible = false;
             _displayPlacement = null; _nextDisplayCheck = 0;
-            if (_host is not null) ApplyDisplayPlacement(_host.Options);
+            if (_host is not null)
+            {
+                ApplyDisplayPlacement(_host.Options);
+                RefreshPresentationOrder();
+            }
             else if (Screen.PrimaryScreen is { } display) Bounds = display.Bounds;
             if (activate) { Activate(); Focus(); }
         }
