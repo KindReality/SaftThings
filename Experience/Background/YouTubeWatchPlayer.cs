@@ -350,6 +350,53 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
         })()
         """;
 
+    // Use the watch page's actual player, including its normal controls and ads.
+    // A stylesheet lets Escape restore YouTube's original layout in one step.
+    private const string FullWindowLayout = """
+        const layoutId='saftthings-watch-window';
+        const layoutAttribute='data-saftthings-watch-window';
+        if(!document.getElementById(layoutId)){
+            const layout=document.createElement('style');
+            layout.id=layoutId;
+            layout.textContent=`
+                html[data-saftthings-watch-window],
+                html[data-saftthings-watch-window] body {
+                    overflow: hidden !important;
+                    background: #000 !important;
+                }
+                html[data-saftthings-watch-window] #movie_player {
+                    position: fixed !important;
+                    inset: 0 !important;
+                    width: 100vw !important;
+                    height: 100vh !important;
+                    max-width: none !important;
+                    max-height: none !important;
+                    margin: 0 !important;
+                    z-index: 2147483646 !important;
+                    background: #000 !important;
+                }
+                html[data-saftthings-watch-window] #movie_player .html5-video-container,
+                html[data-saftthings-watch-window] #movie_player video.html5-main-video {
+                    position: absolute !important;
+                    inset: 0 !important;
+                    width: 100% !important;
+                    height: 100% !important;
+                }
+                html[data-saftthings-watch-window] #movie_player video.html5-main-video {
+                    object-fit: contain !important;
+                }`;
+            const root=document.documentElement;
+            (document.head || root).append(layout);
+            root.setAttribute(layoutAttribute,'');
+            if(interactive){
+                window.addEventListener('keydown',event=>{
+                    if(event.key==='Escape'&&!event.repeat&&!document.fullscreenElement)
+                        root.removeAttribute(layoutAttribute);
+                },true);
+            }
+        }
+        """;
+
     private static string WatchExpression(string videoId, bool paused, bool loop, bool restart, bool mute, double volume,
         int? startPositionMs, bool requestFullscreen, bool preferFullscreenButton, bool interactive, bool applyAudio, bool applyTransport) => $$"""
         (()=>{
@@ -378,21 +425,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
             sample.video=true;
             sample.advertisement=player.classList.contains('ad-showing')||player.classList.contains('ad-interrupting');
             const interactive={{(interactive ? "true" : "false")}};
-            if(!interactive){
-                const apply=(element, rules)=>{
-                    if(!element)return;
-                    for(const [key,value] of Object.entries(rules))
-                        if(element.style.getPropertyValue(key)!==value||element.style.getPropertyPriority(key)!=='important')
-                            element.style.setProperty(key,value,'important');
-                };
-                apply(document.documentElement,{overflow:'hidden',background:'#000'});
-                apply(document.body,{overflow:'hidden',background:'#000'});
-                apply(player,{position:'fixed',inset:'0px',width:'100vw',height:'100vh','max-width':'none',
-                    'max-height':'none',margin:'0px','z-index':'2147483646',background:'#000'});
-                const fill={position:'absolute',inset:'0px',width:'100%',height:'100%'};
-                apply(player.querySelector('.html5-video-container'),fill);
-                apply(video,{...fill,'object-fit':'contain'});
-            }
+            {{FullWindowLayout}}
             const fullscreenElement=document.fullscreenElement;
             sample.nativeFullscreen=!!fullscreenElement&&(fullscreenElement===player||fullscreenElement===video||
                 fullscreenElement.contains(player));
