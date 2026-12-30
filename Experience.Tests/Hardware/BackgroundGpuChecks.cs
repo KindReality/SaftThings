@@ -8,7 +8,7 @@ using Forms = System.Windows.Forms;
 
 internal static class BackgroundGpuChecks
 {
-    internal static Task Run() => BackgroundChecks.OnDispatcher(() =>
+    internal static Task Run() => BackgroundChecks.OnDispatcher(async () =>
     {
         MediaFactory.MFStartup().CheckError();
         try
@@ -46,6 +46,29 @@ internal static class BackgroundGpuChecks
                 "GPU: foreground video stays red above a black background fade; a mat cutout reveals the fade beneath it.");
         }
         finally { MediaFactory.MFShutdown().CheckError(); }
-        return Task.CompletedTask;
+        await CheckPresentationCurtainAsync();
     });
+
+    private static async Task CheckPresentationCurtainAsync()
+    {
+        using var browser = new Forms.Form { ShowInTaskbar = false };
+        var screen = Forms.Screen.FromHandle(browser.Handle).Bounds;
+        var bounds = new System.Drawing.Rectangle(screen.X + 16, screen.Y + 16, 128, 96);
+        browser.Bounds = bounds;
+        var foreground = GetForegroundWindow();
+        using var curtain = new PresentationCurtain();
+        curtain.Update(bounds, true);
+        await curtain.FadeAsync(true, .05, CancellationToken.None);
+        BackgroundChecks.Check(curtain.Visible && curtain.Opacity == 1 && curtain.Bounds == bounds &&
+            GetForegroundWindow() == foreground, "The presentation curtain reaches full black without activating or changing displays.");
+        BackgroundChecks.Check(TopmostGuard.RaiseAfter(browser.Handle) == curtain.Handle,
+            "An interactive browser is placed below the active curtain.");
+        curtain.Update(bounds, false);
+        BackgroundChecks.Check(TopmostGuard.RaiseAfter(browser.Handle) == new nint(-1),
+            "A hidden curtain releases the interactive player to the topmost band.");
+        await curtain.FadeAsync(false, 0, CancellationToken.None);
+        BackgroundChecks.Check(curtain.Opacity == 0, "The presentation curtain returns to fully transparent.");
+    }
+
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
 }

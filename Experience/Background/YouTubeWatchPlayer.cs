@@ -168,15 +168,16 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
         lock (_visibility) _stageBounds = bounds;
     }
 
-    public void Place(Rectangle bounds, nint experience)
+    public bool Place(Rectangle bounds, nint experience)
     {
         lock (_visibility)
         {
-            if (!_ready || _disposed || _standby || _failed) return;
-            if ((_interactive || _nativeFullscreen) && _placement == (bounds, experience)) return;
-            if (!_browser.Place(bounds, _interactive ? 0 : experience)) return;
+            if (!_ready || _disposed || _standby || _failed) return false;
+            if ((_interactive || _nativeFullscreen) && _placement == (bounds, experience)) return true;
+            if (!_browser.Place(bounds, _interactive ? 0 : experience)) return false;
             _placement = (bounds, experience);
             _revealed = true;
+            return true;
         }
     }
 

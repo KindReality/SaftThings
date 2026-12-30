@@ -62,13 +62,14 @@ internal static class BackgroundChecks
         var handoff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var interactiveHandoffs = 0;
         var options = new ExperienceOptions();
+        var fallbackViews = 0;
         await using var manager = new YouTubeManager(() => options, (_, visible) => masks.Add(visible),
             (_, suppressed, _) => { suppressions.Add(suppressed); return Task.CompletedTask; },
             (request, _, value) => reports.Add((request.PlaybackRequestId ?? request.RequestId, value)),
             (_, _, _, _) => { },
             (request, _, display, watch) =>
             {
-                Check(display == surface.DisplayName, "Playback stays on the requested display.");
+                Check(display == surface.DisplayName && surface.Covered, "Playback starts on the requested display after it has faded to black.");
                 var player = new Player { Request = request, Watch = watch };
                 players.Add(player);
                 return player;
@@ -78,6 +79,11 @@ internal static class BackgroundChecks
                 if (!interactive) return;
                 interactiveHandoffs++;
                 await handoff.Task.WaitAsync(token);
+            }, restorePlaybackView: (_, _, _) =>
+            {
+                Check(surface.Covered, "The Spotify view is restored while the display is black.");
+                fallbackViews++;
+                return Task.CompletedTask;
             });
 
         ExperienceRequest Play(string video, string id, string source = "direct") =>
@@ -86,14 +92,18 @@ internal static class BackgroundChecks
             new() { Experience = "youtube", Command = action, RequestId = id, PlaybackRequestId = id };
 
         var direct = Play("AAAAAAAAAAA", "direct");
+        var fadeOut = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        surface.FinishFadeOut = fadeOut.Task;
         manager.Handle(surface, direct);
+        Check(players.Count == 0, "No browser is started during fade-out.");
+        fadeOut.SetResult();
         await Until(() => players.Count == 1);
         var embed = players[0];
         Check(!embed.Watch && embed.Request.Mute && embed.Staged == surface.Bounds && embed.Places == 0 && masks.Count == 0,
             "Direct requests start with a hidden, silent embed.");
         embed.Playing.TrySetResult();
         await Until(() => reports.Contains(("direct", "youtube.playing")));
-        Check(!embed.Muted && embed.Volume == 5 && embed.Places == 1 && masks.Last(),
+        Check(!surface.Covered && !embed.Muted && embed.Volume == 5 && embed.Places == 1 && masks.Last(),
             "The confirmed embed presents at the requested volume.");
         manager.Handle(surface, Control("pause", "direct"));
         Check(embed.Paused, "Pause operates on the visible player.");
@@ -112,7 +122,7 @@ internal static class BackgroundChecks
             "Embedding rejection retries the same request on the watch page while the previous visual remains.");
         watch.Playing.TrySetException(new YouTubeWatchException("Unavailable"));
         await Until(() => reports.Contains(("ambient", "youtube.failed")));
-        Check(watch.Disposed && !embed.Disposed && manager.Owns(surface.DisplayName, "direct") && masks.Last(),
+        Check(!surface.Covered && watch.Disposed && !embed.Disposed && manager.Owns(surface.DisplayName, "direct") && masks.Last(),
             "Both attempts failing restores the previous request and visual.");
 
         var live = Play("CCCCCCCCCCC", "live", "NexusLive") with { Loop = false };
@@ -137,7 +147,7 @@ internal static class BackgroundChecks
         manager.Handle(surface, Control("stop", "retry"));
         await Until(() => reports.Contains(("retry", "youtube.stopped")));
         players[6].Playing.TrySetResult();
-        Check(players[6].Disposed && players[4].Disposed && !manager.Active(surface.DisplayName) &&
+        Check(!surface.Covered && players[6].Disposed && players[4].Disposed && !manager.Active(surface.DisplayName) &&
             !reports.Contains(("retry", "youtube.playing")) && !masks.Last() && !visibility.Last(),
             "Stop cancels the pending watch retry and restores the underlying presentation.");
 
@@ -200,11 +210,35 @@ internal static class BackgroundChecks
             "A previously refused Live embed starts directly on the normal watch page.");
         players[12].Playing.TrySetResult();
         await Until(() => reports.Contains(("interactive-repeat", "youtube.playing")));
+        await manager.ReleaseAsync(surface.DisplayName, CancellationToken.None);
+
+        var failedAudio = audio with { RequestId = "audio-missing" };
+        manager.Handle(surface, failedAudio);
+        await Until(() => players.Count == 14);
+        players[13].Playing.TrySetException(new YouTubeEmbedException(100));
+        await Until(() => reports.Contains(("audio-missing", "youtube.failed")));
+        Check(fallbackViews == 1 && !surface.Covered && !manager.Active(surface.DisplayName),
+            "A failed audio video restores Spotify behind the curtain, then fades it in and releases the request.");
+
+        var cancelledAudio = audio with { RequestId = "audio-cancelled" };
+        manager.Handle(surface, cancelledAudio);
+        await Until(() => players.Count == 15);
+        manager.CancelPending(surface.DisplayName, cancelledAudio.RequestId!);
+        await Until(() => players[14].Disposed && !surface.Covered);
+        Check(!reports.Any(report => report.Id == cancelledAudio.RequestId),
+            "Cancelling a startup removes the blackout and leaves the existing source alone.");
     }
     private sealed class Surface : IBackgroundSurface
     {
         public string DisplayName => "DISPLAY"; public Rectangle Bounds => new(0, 0, 1920, 1080); public nint Handle => 0; public bool Available => true;
-        public Task FadeAsync(bool fadeOut, double seconds, CancellationToken token) => Task.CompletedTask;
+        internal bool Covered { get; private set; }
+        internal Task? FinishFadeOut { get; set; }
+        public async Task FadeAsync(bool fadeOut, double seconds, CancellationToken token)
+        {
+            if (fadeOut && FinishFadeOut is { } barrier) await barrier.WaitAsync(token);
+            Covered = fadeOut;
+        }
+        public void ClearPresentationFade() => Covered = false;
     }
     private sealed class Player : IYouTubePlayer
     {
@@ -215,7 +249,12 @@ internal static class BackgroundChecks
         public string Status => CurrentStatus; public bool HasExited => Disposed;
         public Task WaitPlayingAsync(CancellationToken token) => Playing.Task.WaitAsync(token);
         public void Stage(Rectangle bounds) => Staged = bounds;
-        public void Place(Rectangle bounds, nint experience) { if (Playing.Task.IsCompletedSuccessfully) Places++; }
+        public bool Place(Rectangle bounds, nint experience)
+        {
+            if (!Playing.Task.IsCompletedSuccessfully) return false;
+            Places++;
+            return true;
+        }
         public void Update(bool loop, bool mute, double volume) { Volume = volume; Muted = mute; }
         public void SetStandby(bool standby) => Standby = standby;
         public bool FocusInteractive()

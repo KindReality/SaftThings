@@ -671,6 +671,29 @@ internal sealed partial class ExperienceHost
         finally { _spotifyViewGate.Release(); }
     }
 
+    private async Task RestoreFailedLiveVideoViewAsync(ExperienceRequest request, string display, CancellationToken token)
+    {
+        await _spotifyViewGate.WaitAsync(token);
+        try
+        {
+            if (_standby || request.RequestId != _liveVideoRequest || _liveDisplay != display ||
+                _displays.Select(display) is not { } surface || LiveSpotifyViewReady(display)) return;
+
+            // Prepare the visual fallback while Nexus retains ownership of the playback queue.
+            await PresentSpotifyAsync(surface, display, false, token);
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            while (!_displays.SpotifyVisualizationReady(display) &&
+                System.Diagnostics.Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(2))
+            {
+                await Task.Delay(100, token);
+                _displays.Refresh();
+            }
+            if (!_displays.SpotifyVisualizationReady(display))
+                await PresentSpotifyAsync(surface, display, true, token, activate: false);
+        }
+        finally { _spotifyViewGate.Release(); }
+    }
+
     private bool LiveSpotifyViewReady(string display) => _spotifyInFront
         ? SpotifyApplication.WindowReady(_selectedSpotifyWindow) : _displays.SpotifyVisualizationReady(display);
 

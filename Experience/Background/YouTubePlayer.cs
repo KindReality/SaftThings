@@ -23,7 +23,7 @@ internal interface IYouTubePlayer : IAsyncDisposable
     Exception? Failure => null;
     Task WaitPlayingAsync(CancellationToken cancellation);
     void Stage(Rectangle bounds);
-    void Place(Rectangle bounds, nint experience);
+    bool Place(Rectangle bounds, nint experience);
     void Update(bool loop, bool mute, double volume);
     void SetPaused(bool paused);
     void Restart();
@@ -126,7 +126,7 @@ internal sealed class YouTubePlayer : IYouTubePlayer
         _browser.SetStandby(standby);
     }
     public void Stage(Rectangle bounds) => _stageBounds = bounds;
-    public void Place(Rectangle bounds, nint experience) => _browser.Place(bounds, experience);
+    public bool Place(Rectangle bounds, nint experience) => _browser.Place(bounds, experience);
     public async ValueTask DisposeAsync()
     {
         if (_disposed) return;

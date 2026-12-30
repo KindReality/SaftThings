@@ -62,14 +62,14 @@ internal static class GForceWindow
         }
     }
     internal static bool Place(nint window, int x, int y, int width, int height) => SetWindowPos(window, 0, x, y, width, height, 0x4014);
-    internal static void PlaceBorderless(nint window, System.Drawing.Rectangle bounds)
+    internal static void PlaceBorderless(nint window, System.Drawing.Rectangle bounds, nint surface)
     {
         const int styleIndex = -16;
         const int chrome = 0x00C40000; // Caption and sizing frame.
         var style = GetWindowLong(window, styleIndex);
         if ((style & chrome) != 0)
             SetWindowLong(window, styleIndex, style & ~chrome);
-        SetWindowPos(window, new nint(-1), bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x4030);
+        SetWindowPos(window, surface, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x4030);
     }
     internal static void Behind(nint window, nint surface)
     {

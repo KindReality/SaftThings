@@ -12,6 +12,8 @@ internal interface IBackgroundSurface
     bool Available { get; }
     bool Connected => Available;
     Task FadeAsync(bool fadeOut, double seconds, CancellationToken cancellation);
+    Task FadePresentationAsync(bool fadeOut, double seconds, CancellationToken cancellation) => FadeAsync(fadeOut, seconds, cancellation);
+    void ClearPresentationFade() { }
 }
 
 // Dispatcher-owned source changes. New requests cancel queued/ongoing changes;
@@ -25,7 +27,8 @@ internal sealed class YouTubeManager(
     Func<ExperienceRequest, YouTubeOptions, string, bool, IYouTubePlayer>? createPlayer = null,
     Action<ExperienceRequest, Exception>? playbackFailed = null,
     Func<ExperienceRequest, string, bool, bool, CancellationToken, Task>? liveVideoVisibility = null,
-    Func<ExperienceRequest, string, bool, CancellationToken, Task>? beforeReveal = null) : IAsyncDisposable
+    Func<ExperienceRequest, string, bool, CancellationToken, Task>? beforeReveal = null,
+    Func<ExperienceRequest, string, CancellationToken, Task>? restorePlaybackView = null) : IAsyncDisposable
 {
     private sealed class Slot(IBackgroundSurface surface)
     {
@@ -40,6 +43,7 @@ internal sealed class YouTubeManager(
         internal bool PresentedPaused;
         internal bool WatchPage;
         internal int BrowserBank;
+        internal bool Covered;
         internal bool Mask;
         internal bool Suppressed;
         internal CommandPriority Priority;
@@ -145,8 +149,11 @@ internal sealed class YouTubeManager(
             if (request.IsStop)
             {
                 var presented = slot.Presented;
+                if (presented is not null)
+                    await CoverAsync(slot, playbackError is null ? settings.TransitionOutSeconds : 0, token);
                 await RestoreBackgroundAsync(slot, presented ?? request, token);
                 await DisposeActiveAsync(slot);
+                await RevealAsync(slot, settings, token);
                 token.ThrowIfCancellationRequested();
                 slot.Request = null;
                 if (playbackError is not null) ReportFailure(request, slot, playbackError);
@@ -156,6 +163,7 @@ internal sealed class YouTubeManager(
 
             var playerSettings = live || request.Source == "NexusHA" ? settings.YouTube with
                 { ReadyTimeoutSeconds = Math.Min(20, settings.YouTube.ReadyTimeoutSeconds) } : settings.YouTube;
+            await CoverAsync(slot, settings.TransitionOutSeconds, token);
             // Remember explicit embed refusals for this Experience session so
             // replaying the same Live video does not relaunch a doomed embed.
             var liveAudio = request.Source == "NexusLiveAudio";
@@ -191,6 +199,10 @@ internal sealed class YouTubeManager(
             // previous source alive during both attempts so recovery is immediate.
             if (beforeReveal is not null) await beforeReveal(request, slot.Surface.DisplayName, interactive, token);
             token.ThrowIfCancellationRequested();
+            candidate.SetStandby(_standby || !slot.Surface.Connected);
+            candidate.SetPaused(slot.Paused);
+            if (!_standby && slot.Surface.Connected && !candidate.Place(slot.Surface.Bounds, slot.Surface.Handle))
+                throw new InvalidOperationException("The ready YouTube window could not be placed on the presentation display.");
             var previous = slot.Player;
             var previousRequest = slot.Presented;
             if (previousRequest is not null && IsLive(previousRequest) && !live &&
@@ -205,9 +217,6 @@ internal sealed class YouTubeManager(
             }
             token.ThrowIfCancellationRequested();
 
-            candidate.SetStandby(_standby || !slot.Surface.Connected);
-            candidate.SetPaused(slot.Paused);
-            candidate.Place(slot.Surface.Bounds, slot.Surface.Handle);
             setMask(slot.Surface.DisplayName, true);
             slot.Mask = true;
             slot.Player = candidate;
@@ -218,9 +227,15 @@ internal sealed class YouTubeManager(
             slot.Presented = slot.Request;
             slot.PresentedPaused = slot.Paused;
             slot.Ready = true;
-            if (previous is not null) await DisposePlayerAsync(previous, slot);
+            if (previous is not null)
+            {
+                previous.SetStandby(true);
+                await DisposePlayerAsync(previous, slot);
+            }
             token.ThrowIfCancellationRequested();
             ApplyPlayerSettings(slot, slot.Request!);
+            await RevealAsync(slot, settings, token);
+            token.ThrowIfCancellationRequested();
             report(request, slot.Surface.DisplayName, "youtube.playing");
             Telemetry.Info("YouTubePlaybackConfirmed", new { slot.Surface.DisplayName, request.Value, BrowserStatus = slot.Player.Status }, request.RequestId);
         }
@@ -234,11 +249,20 @@ internal sealed class YouTubeManager(
                 await DisposePlayerAsync(candidate, slot);
                 candidate = null;
             }
-            // No visual changes were made during startup. If promotion itself
-            // failed, release any presentation changes already applied.
             if (slot.Presented is null)
+            {
                 await RestoreBackgroundAsync(slot, request, token);
-            if (!ReferenceEquals(slot.Change, change)) return;
+                if (restorePlaybackView is not null && request.Source == "NexusLiveAudio")
+                {
+                    using var restore = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    restore.CancelAfter(TimeSpan.FromSeconds(5));
+                    try { await restorePlaybackView(request, slot.Surface.DisplayName, restore.Token); }
+                    catch (Exception recoveryError) when (!token.IsCancellationRequested)
+                    { Telemetry.Error("YouTubePlaybackViewRecoveryFailed", recoveryError, new { slot.Surface.DisplayName }, request.RequestId); }
+                }
+            }
+            await RevealAsync(slot, options(), token);
+            if (token.IsCancellationRequested || !ReferenceEquals(slot.Change, change)) return;
             slot.Request = slot.Presented;
             slot.Ready = slot.Player is not null;
             slot.Paused = slot.PresentedPaused;
@@ -251,11 +275,33 @@ internal sealed class YouTubeManager(
             if (acquired)
             {
                 slot.Staged = null;
+                if (ReferenceEquals(slot.Change, change)) ClearCover(slot);
                 slot.Gate.Release();
             }
             if (ReferenceEquals(slot.Change, change)) slot.Change = null;
             change.Dispose();
         }
+    }
+
+    private static async Task CoverAsync(Slot slot, double seconds, CancellationToken token)
+    {
+        slot.Covered = true;
+        await slot.Surface.FadePresentationAsync(true, seconds, token);
+    }
+
+    private static async Task RevealAsync(Slot slot, ExperienceOptions settings, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!slot.Covered) return;
+        await slot.Surface.FadePresentationAsync(false, settings.TransitionInSeconds, token);
+        ClearCover(slot);
+    }
+
+    private static void ClearCover(Slot slot)
+    {
+        if (!slot.Covered) return;
+        slot.Surface.ClearPresentationFade();
+        slot.Covered = false;
     }
 
     private static int StagingBank(Slot slot, bool watchPage) =>
@@ -362,8 +408,13 @@ internal sealed class YouTubeManager(
             if (slot.Presented is { } request)
                 await RestoreBackgroundAsync(slot, request, cancellation);
             await DisposeActiveAsync(slot);
+            await RevealAsync(slot, options(), cancellation);
         }
-        finally { slot.Gate.Release(); }
+        finally
+        {
+            if (slot.Change is null && slot.Request is null) ClearCover(slot);
+            slot.Gate.Release();
+        }
     }
     internal void Refresh()
     {
@@ -399,6 +450,7 @@ internal sealed class YouTubeManager(
         await _tasks.DisposeAsync();
         foreach (var slot in _slots.Values)
         {
+            ClearCover(slot);
             if (slot.Player is not null) await slot.Player.DisposeAsync();
             slot.Gate.Dispose();
         }

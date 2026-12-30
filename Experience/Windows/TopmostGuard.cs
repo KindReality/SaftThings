@@ -10,6 +10,7 @@ internal sealed class TopmostGuard : IDisposable
 {
     private readonly Dispatcher _dispatcher;
     private readonly bool _yieldToController;
+    private readonly Func<nint>? _anchor;
     private readonly Func<bool> _isActive;
     private readonly Func<string?> _requestId;
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -22,11 +23,12 @@ internal sealed class TopmostGuard : IDisposable
     private long _lastRaiseLog;
     private int _suppressedRaiseLogs;
 
-    public TopmostGuard(IntPtr handle, Dispatcher dispatcher, Func<bool> isActive, Func<string?> requestId, bool yieldToController = true)
+    public TopmostGuard(IntPtr handle, Dispatcher dispatcher, Func<bool> isActive, Func<string?> requestId, bool yieldToController = true, Func<nint>? anchor = null)
     {
         _dispatcher = dispatcher; _yieldToController=yieldToController;
         _isActive = isActive;
         _requestId = requestId;
+        _anchor = anchor;
         _handle = handle;
         _callback = OnWindowEvent; // Keep the native callback alive until the hooks are removed.
         // Out-of-context callbacks; skip this process to avoid reacting to our own raises.
@@ -61,18 +63,19 @@ internal sealed class TopmostGuard : IDisposable
 
     public void EnsureTopmost(string reason, bool force = false)
     {
-        if (!_disposed && _yieldToController && ConfigurationDialog.Active) return;
-        if (!_disposed && _yieldToController && PhotoBooth.Windows.ConfigurationShortcut.ControllerFocused)
-        {
-            SetWindowPos(_handle, new IntPtr(-2), 0, 0, 0, 0, 0x0013);
-            return;
-        }
         if (_disposed || (!force && !_isActive()) || !IsWindowVisible(_handle) || IsIconic(_handle))
             return;
-        if (!force && (GetWindowLongPtr(_handle, -20).ToInt64() & 8) != 0 && !HasCoveringWindow())
+        if (_yieldToController && ConfigurationDialog.Active) return;
+        if (_yieldToController && PhotoBooth.Windows.ConfigurationShortcut.ControllerFocused)
+        {
+            if (IsTopmostWindow(_handle)) ReleaseTopmost(_handle);
             return;
-        // Raise within the topmost band without activating, moving, or resizing the window.
-        if (SetWindowPos(_handle, new IntPtr(-1), 0, 0, 0, 0, 0x0013))
+        }
+        var anchor = _yieldToController ? RaiseAfter(_handle, _anchor?.Invoke() ?? 0) : new nint(-1);
+        if (!force && IsTopmostWindow(_handle) && !HasCoveringWindow(anchor))
+            return;
+        // Raise without activation. Keep background players below their presentation surface.
+        if (SetWindowPos(_handle, anchor, 0, 0, 0, 0, 0x0013))
         {
             var now = Environment.TickCount64;
             if (force || now - _lastRaiseLog >= 5000)
@@ -96,7 +99,19 @@ internal sealed class TopmostGuard : IDisposable
             }, _requestId());
     }
 
-    private bool HasCoveringWindow()
+    internal static nint RaiseAfter(nint window, nint anchor = 0)
+    {
+        if (anchor != 0 && IsWindowVisible(anchor) && IsTopmostWindow(anchor)) return anchor;
+        var curtain = PresentationCurtain.Covering(window);
+        return curtain != 0 && IsTopmostWindow(curtain) ? curtain : new nint(-1); // HWND_TOPMOST
+    }
+
+    internal static void ReleaseTopmost(nint window) =>
+        SetWindowPos(window, new nint(-2), 0, 0, 0, 0, 0x4013); // HWND_NOTOPMOST
+
+    private static bool IsTopmostWindow(nint window) => (GetWindowLongPtr(window, -20).ToInt64() & 8) != 0;
+
+    private bool HasCoveringWindow(nint anchor)
     {
         if (!GetWindowRect(_handle, out var own))
             return true;
@@ -104,7 +119,7 @@ internal sealed class TopmostGuard : IDisposable
         for (var count = 0; above != IntPtr.Zero && count < 4096; count++, above = GetWindow(above, 3))
         {
             GetWindowThreadProcessId(above, out var process);
-            if (process == Environment.ProcessId || !IsWindowVisible(above) || IsIconic(above))
+            if (above == anchor || process == Environment.ProcessId || !IsWindowVisible(above) || IsIconic(above))
                 continue;
             // Cloaked windows retain WS_VISIBLE but are not drawn on this desktop.
             if (DwmGetWindowAttribute(above, 14, out var cloaked, sizeof(int)) == 0 && cloaked != 0)
