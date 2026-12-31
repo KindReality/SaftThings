@@ -14,7 +14,8 @@ internal sealed class BroadcastTvPlayer : IStreamingBrowser
     private string? _channel;
     private int _volume = 100;
     private bool _muted, _disposed;
-    public bool HasExited => _disposed || _player?.State is VLCState.Error or VLCState.Ended or VLCState.Stopped;
+    public bool HasExited => _disposed || _window?.IsDisposed == true ||
+        _player?.State is VLCState.Error or VLCState.Ended or VLCState.Stopped;
     internal BroadcastTvControls? Controls => _player is { IsPlaying: true } && _channel is { } channel
         ? new(channel, _volume, _muted) : null;
 
@@ -103,22 +104,24 @@ internal sealed class BroadcastTvPlayer : IStreamingBrowser
 
     public void Place(IBackgroundSurface surface)
     {
-        if (_window is not { } window || !surface.Connected) return;
-        if (window.Bounds != surface.Bounds) window.Bounds = surface.Bounds;
-        GForceWindow.Behind(window.Handle, surface.Handle);
+        if (surface.Connected) _window?.Place(surface.Bounds, surface.Handle);
     }
 
     public async Task ParkAsync(CancellationToken token)
     {
         var player = _player;
+        var window = _window;
         _player = null;
-        if (player is not null)
-        {
-            player.Mute = true;
-            await Task.Run(() => { using (player) player.Stop(); });
-        }
-        _window?.Dispose();
         _window = null;
+        try
+        {
+            if (player is not null)
+            {
+                player.Mute = true;
+                await Task.Run(() => { using (player) player.Stop(); });
+            }
+        }
+        finally { window?.Dispose(); }
     }
 
     public async ValueTask DisposeAsync()
@@ -129,7 +132,7 @@ internal sealed class BroadcastTvPlayer : IStreamingBrowser
         _engine.Dispose();
     }
 
-    private sealed class TvWindow : Forms.Form
+    internal sealed class TvWindow : Forms.Form
     {
         public TvWindow()
         {
@@ -138,6 +141,13 @@ internal sealed class BroadcastTvPlayer : IStreamingBrowser
             TopMost = true;
             StartPosition = Forms.FormStartPosition.Manual;
             BackColor = System.Drawing.Color.Black;
+        }
+        internal void Place(System.Drawing.Rectangle bounds, nint surface)
+        {
+            // The dispatcher may refresh after Windows has closed the TV window.
+            if (IsDisposed || Disposing || !IsHandleCreated) return;
+            if (Bounds != bounds) Bounds = bounds;
+            GForceWindow.Behind(Handle, surface);
         }
         protected override bool ShowWithoutActivation => true;
     }

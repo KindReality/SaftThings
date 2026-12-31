@@ -114,12 +114,14 @@ internal sealed class ExperienceProcessMonitor : IAsyncDisposable
         token.ThrowIfCancellationRequested();
         using var process = Process.Start(start) ?? throw new IOException("Could not start Experience's restart script.");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(45));
+        var startupTimeout = TimeSpan.FromMinutes(2);
+        timeout.CancelAfter(startupTimeout);
         try { await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false); }
         catch (OperationCanceledException)
         {
             if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync().ConfigureAwait(false); }
-            if (!token.IsCancellationRequested) throw new TimeoutException("Experience startup did not finish within 45 seconds.");
+            if (!token.IsCancellationRequested)
+                throw new TimeoutException($"Experience startup did not finish within {startupTimeout.TotalSeconds:0} seconds.");
             throw;
         }
         if (process.ExitCode != 0) throw new IOException($"Experience restart script exited with code {process.ExitCode}. See its logs/UpdateRestart.log.");
