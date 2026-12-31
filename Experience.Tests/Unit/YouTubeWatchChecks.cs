@@ -1,3 +1,4 @@
+using System.Drawing;
 using Experience;
 
 internal static class YouTubeWatchChecks
@@ -7,6 +8,17 @@ internal static class YouTubeWatchChecks
 
     internal static void Run()
     {
+        var display = new Rectangle(-1280, 0, 1280, 720);
+        var fill = Playing with { ViewportWidth = 1280, ViewportHeight = 720, PixelRatio = 1,
+            PlayerBounds = new(0, 0, 1280, 720) };
+        Check(fill.FillsDisplay(display), "Interactive fullscreen verifies the viewport and player against the selected display.");
+        Check(!(fill with { ViewportWidth = 1267, ViewportHeight = 627, PlayerBounds = new(0, 0, 1267, 627) }).FillsDisplay(display),
+            "A player filling a smaller browser viewport does not fill the display.");
+        Check(!(fill with { PlayerBounds = new(0, 40, 1280, 680) }).FillsDisplay(display),
+            "A fullscreen viewport with an inset player does not fill the display.");
+        Check((fill with { ViewportWidth = 1024, ViewportHeight = 576, PlayerBounds = new(0, 0, 1024, 576), PixelRatio = 1.25 }).FillsDisplay(display),
+            "CSS viewport and player dimensions are converted to physical pixels at the browser DPI.");
+
         var playback = new YouTubeWatchPlayback();
         playback.Observe(Playing with { Fullscreen = false }, TimeSpan.Zero, false, false);
         playback.Observe(Playing with { Fullscreen = false, Position = 2 }, TimeSpan.FromSeconds(1), false, false);
