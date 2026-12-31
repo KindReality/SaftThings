@@ -190,11 +190,17 @@ internal static class BackgroundChecks
         Check(players[11].Places == 0 && !reports.Contains(("interactive-fallback", "youtube.playing")),
             "The watch page stays staged while the Spotify handoff is being verified.");
         players[11].WindowVisible = false;
+        players[11].DisplayCheck = new(TaskCreationOptions.RunContinuationsAsynchronously);
         handoff.TrySetResult();
         await Until(() => players[11].Places > 0);
         Check(surface.Covered && !reports.Contains(("interactive-fallback", "youtube.playing")),
             "A playing watch page stays covered until its native window can be seen.");
         players[11].WindowVisible = true;
+        await Until(() => players[11].WaitingForDisplayCheck);
+        Check(!reports.Contains(("interactive-fallback", "youtube.playing")),
+            "A correctly placed watch window still waits for the viewport verification.");
+        players[11].DisplayFillVerified = true;
+        players[11].DisplayCheck!.SetResult();
         await Until(() => reports.Contains(("interactive-fallback", "youtube.playing")));
         Check(players[11].Places >= 1 && !players[11].Muted && players[9].Disposed,
             "After Spotify releases audio, the interactive watch page owns the video and audio.");
@@ -214,7 +220,10 @@ internal static class BackgroundChecks
         Check(players[12].Watch && players[12].Request.Mute,
             "A previously refused Live embed starts directly on the normal watch page.");
         players[12].Playing.TrySetResult();
+        players[12].DisplayFillVerified = false;
         await Until(() => reports.Contains(("interactive-repeat", "youtube.playing")));
+        Check(!surface.Covered && manager.LivePlayback(surface.DisplayName, "interactive-repeat")?.DisplayFillVerified == false,
+            "Windowed playback remains available without a false display-fill confirmation or a blackout.");
         await manager.ReleaseAsync(surface.DisplayName, CancellationToken.None);
 
         var failedAudio = audio with { RequestId = "audio-missing" };
@@ -252,9 +261,17 @@ internal static class BackgroundChecks
         internal required ExperienceRequest Request; internal bool Watch, Interactive; internal Rectangle Staged;
         internal int Focuses;
         internal bool WindowVisible = true;
+        internal TaskCompletionSource? DisplayCheck;
+        internal bool WaitingForDisplayCheck;
         public bool PresentationVisible(Rectangle bounds) => WindowVisible;
         public string Status => CurrentStatus; public bool HasExited => Disposed;
+        public bool? DisplayFillVerified { get; set; }
         public Task WaitPlayingAsync(CancellationToken token) => Playing.Task.WaitAsync(token);
+        public Task WaitForDisplayFillAsync(CancellationToken token)
+        {
+            WaitingForDisplayCheck = true;
+            return DisplayCheck?.Task.WaitAsync(token) ?? Task.CompletedTask;
+        }
         public void Stage(Rectangle bounds) => Staged = bounds;
         public bool Place(Rectangle bounds, nint experience)
         {

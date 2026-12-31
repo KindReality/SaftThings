@@ -26,6 +26,7 @@ internal static class TestSuites
         if (arguments.SequenceEqual(["--spotify-live"])) { await SpotifyChecks.Live(); return; }
         if (arguments.SequenceEqual(["--background"])) { await BackgroundChecks.Run(); await BackgroundGpuChecks.Run(); return; }
         if (arguments.SequenceEqual(["--youtube-browser"])) { await YouTubeBrowserChecks.Run(); return; }
+        if (arguments.SequenceEqual(["--youtube-watch-fullscreen"])) { await YouTubeWatchFullscreenChecks.Run(); return; }
         if (arguments.SequenceEqual(["--youtube-controls"])) { await YouTubeControlHardwareChecks.Run(); return; }
         if (arguments.SequenceEqual(["--handle-selection"])) { await ScreenHandleSelectionChecks.Run(); return; }
         if (arguments.SequenceEqual(["--configuration-replica"]) || arguments.SequenceEqual(["--configuration-backup"])) { await ConfigurationBackupChecks.Run(); return; }

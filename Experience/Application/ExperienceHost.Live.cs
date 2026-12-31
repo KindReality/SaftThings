@@ -811,6 +811,8 @@ internal sealed partial class ExperienceHost
             deviceVerified = _liveProvider == "youtube" && _liveVideoStarted && _livePhase is "playing" or "paused" or "ended",
             spotifyViewReady, visualMode = _liveVideoVisible ? "youtube" : _spotifyInFront ? "spotify" : "gforce",
             videoAttempt = _liveVideoAttempt, videoFailure = _liveVideoFailure, videoStatus = playback?.Status,
+            displayFillVerified = playback?.DisplayFillVerified,
+            displayRecovery = playback?.DisplayFillVerified == false ? "Choose Restore full screen on the YouTube page." : null,
             videoStarted = _liveProvider == "youtube" && _liveVideoStarted };
     }
 

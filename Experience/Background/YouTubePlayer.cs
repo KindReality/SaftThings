@@ -21,7 +21,9 @@ internal interface IYouTubePlayer : IAsyncDisposable
     double? PositionSeconds => null;
     double? DurationSeconds => null;
     Exception? Failure => null;
+    bool? DisplayFillVerified => null;
     Task WaitPlayingAsync(CancellationToken cancellation);
+    Task WaitForDisplayFillAsync(CancellationToken cancellation) => Task.CompletedTask;
     void Stage(Rectangle bounds);
     bool Place(Rectangle bounds, nint experience);
     bool PresentationVisible(Rectangle bounds) => true;

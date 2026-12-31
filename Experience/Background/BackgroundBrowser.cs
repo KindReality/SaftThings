@@ -22,7 +22,7 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
     internal BackgroundBrowser(string executable, string profile, string url, params string[] extraArguments)
         : this(executable, profile, url, null, extraArguments) { }
     internal BackgroundBrowser(string executable, string profile, string url, Action<string>? prepareProfile, string[] extraArguments,
-        bool startParked = false)
+        bool startParked = false, bool browserWindow = false)
     {
         _startParked = startParked;
         Directory.CreateDirectory(profile);
@@ -33,7 +33,7 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
             _job = new();
             var start = new ProcessStartInfo(Executable(executable)) { UseShellExecute = false };
             foreach (var argument in new[] { "--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check", "--disable-background-mode", "--autoplay-policy=no-user-gesture-required",
-                "--disable-backgrounding-occluded-windows", "--disable-features=CalculateNativeWinOcclusion", "--app=" + url }.Concat(extraArguments))
+                "--disable-backgrounding-occluded-windows", "--disable-features=CalculateNativeWinOcclusion" }.Concat(extraArguments))
                 start.ArgumentList.Add(argument);
             if (startParked)
             {
@@ -43,6 +43,12 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
                 start.ArgumentList.Add("--window-size=320,240");
             }
             else start.ArgumentList.Add("--start-fullscreen");
+            if (browserWindow)
+            {
+                start.ArgumentList.Add("--new-window");
+                start.ArgumentList.Add(url);
+            }
+            else start.ArgumentList.Add("--app=" + url);
             _process = Process.Start(start) ?? throw new InvalidOperationException("The background browser did not start.");
             try { _job.Assign(_process); }
             catch { try { _process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } _process.Dispose(); throw; }
@@ -131,11 +137,20 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
         var window = Window();
         if (_standby || window == 0 || IsIconic(window)) return false;
         _guard?.EnsureTopmost("ExternalPlayerVisibility");
-        return GetWindowRect(window, out var rect) &&
-            Math.Abs((long)rect.Left - bounds.Left) <= 8 && Math.Abs((long)rect.Top - bounds.Top) <= 8 &&
-            Math.Abs((long)rect.Right - bounds.Right) <= 8 && Math.Abs((long)rect.Bottom - bounds.Bottom) <= 8 &&
+        return WindowFills(window, bounds) &&
             !PhotoBooth.Windows.ConfigurationShortcut.ControllerCovers(window, bounds);
     }
+
+    internal bool WindowFills(Rectangle bounds)
+    {
+        var window = Window();
+        return !_standby && window != 0 && !IsIconic(window) && WindowFills(window, bounds);
+    }
+
+    private static bool WindowFills(nint window, Rectangle bounds) =>
+        GetWindowRect(window, out var rect) &&
+        Math.Abs((long)rect.Left - bounds.Left) <= 8 && Math.Abs((long)rect.Top - bounds.Top) <= 8 &&
+        Math.Abs((long)rect.Right - bounds.Right) <= 8 && Math.Abs((long)rect.Bottom - bounds.Bottom) <= 8;
 
     internal bool Focus()
     {
