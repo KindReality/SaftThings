@@ -254,7 +254,7 @@ internal sealed class YouTubeManager(
             token.ThrowIfCancellationRequested();
             report(request, slot.Surface.DisplayName, "youtube.playing");
             Telemetry.Info("YouTubePresentationShown", new { slot.Surface.DisplayName, request.Value,
-                slot.Player.DisplayFillVerified }, request.RequestId);
+                slot.Player.DisplayFillVerified, slot.Player.DisplayMode }, request.RequestId);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error)
@@ -386,14 +386,14 @@ internal sealed class YouTubeManager(
     }
     internal bool Owns(string display, string requestId)
         => _slots.TryGetValue(display, out var slot) && slot.Request?.RequestId == requestId;
-    internal (string Status, double? Position, double? Duration, bool Visible, bool? DisplayFillVerified)? LivePlayback(string display, string requestId)
+    internal (string Status, double? Position, double? Duration, bool Visible, bool? DisplayFillVerified, string? DisplayMode)? LivePlayback(string display, string requestId)
     {
         if (!_slots.TryGetValue(display, out var slot) || slot.Request?.RequestId != requestId) return null;
-        if (!slot.Ready && !slot.Request.IsStop) return ("Starting", null, null, false, null);
-        if (slot.Request.IsStop) return ("Ended", slot.Player?.PositionSeconds, slot.Player?.DurationSeconds, false, null);
+        if (!slot.Ready && !slot.Request.IsStop) return ("Starting", null, null, false, null, null);
+        if (slot.Request.IsStop) return ("Ended", slot.Player?.PositionSeconds, slot.Player?.DurationSeconds, false, null, null);
         return slot.Player is { } player ? (player.Status, player.PositionSeconds, player.DurationSeconds,
             !_standby && !slot.Covered && slot.Surface.Connected && player.PresentationVisible(slot.Surface.Bounds),
-            player.DisplayFillVerified) : null;
+            player.DisplayFillVerified, player.DisplayMode) : null;
     }
     internal void CancelPending(string display, string requestId)
     {

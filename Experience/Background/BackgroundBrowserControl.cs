@@ -97,14 +97,19 @@ internal sealed class BackgroundBrowserControl : IDisposable
     }
 
     internal Task SetOwnedWindowFullscreenAsync(int windowId, bool fullscreen, CancellationToken token) =>
-        ExecuteAsync("Browser.setWindowBounds", new { windowId,
-            bounds = new { windowState = fullscreen ? "fullscreen" : "normal" } }, token);
+        SetOwnedWindowStateAsync(windowId, fullscreen ? "fullscreen" : "normal", token);
 
-    internal async Task<bool> IsOwnedWindowFullscreenAsync(int windowId, CancellationToken token)
+    internal Task SetOwnedWindowStateAsync(int windowId, string state, CancellationToken token) =>
+        ExecuteAsync("Browser.setWindowBounds", new { windowId, bounds = new { windowState = state } }, token);
+
+    internal async Task<string?> GetOwnedWindowStateAsync(int windowId, CancellationToken token)
     {
         using var result = await CallAsync("Browser.getWindowBounds", new { windowId }, token);
-        return result.RootElement.GetProperty("bounds").GetProperty("windowState").GetString() == "fullscreen";
+        return result.RootElement.GetProperty("bounds").GetProperty("windowState").GetString();
     }
+
+    internal async Task<bool> IsOwnedWindowFullscreenAsync(int windowId, CancellationToken token) =>
+        await GetOwnedWindowStateAsync(windowId, token) == "fullscreen";
 
     internal async Task<JsonDocument> CallAsync(string method, object parameters, CancellationToken cancellation)
     {
