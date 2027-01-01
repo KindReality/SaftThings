@@ -21,15 +21,24 @@ internal sealed record YouTubeWatchSample(bool Target, bool Video, bool Advertis
     string Page = "unknown", bool Player = false, double? Duration = null, bool NativeFullscreen = false,
     string? FullscreenRequest = null, bool CueReady = false, bool CueOutOfRange = false,
     double ViewportWidth = 0, double ViewportHeight = 0, double PixelRatio = 0,
-    YouTubeWatchBounds? PlayerBounds = null, string? DisplayAction = null)
+    YouTubeWatchBounds? PlayerBounds = null, string? DisplayAction = null,
+    bool Theater = false, bool VideoVisible = false)
 {
-    internal bool FillsDisplay(Rectangle display) =>
+    internal bool ViewportFills(Rectangle display) =>
         Target && Player && Video && !Error && display.Width > 0 && display.Height > 0 && PixelRatio > 0 &&
         Math.Abs(ViewportWidth * PixelRatio - display.Width) <= 3 &&
-        Math.Abs(ViewportHeight * PixelRatio - display.Height) <= 3 &&
-        PlayerBounds is { } bounds && Math.Abs(bounds.Left * PixelRatio) <= 3 && Math.Abs(bounds.Top * PixelRatio) <= 3 &&
+        Math.Abs(ViewportHeight * PixelRatio - display.Height) <= 3;
+
+    internal bool PlayerFills(Rectangle display) =>
+        PlayerBounds is { } bounds && PixelRatio > 0 &&
+        Math.Abs(bounds.Left * PixelRatio) <= 3 && Math.Abs(bounds.Top * PixelRatio) <= 3 &&
         Math.Abs(bounds.Width * PixelRatio - display.Width) <= 3 &&
         Math.Abs(bounds.Height * PixelRatio - display.Height) <= 3;
+
+    internal bool FillsDisplay(Rectangle display) => ViewportFills(display) && PlayerFills(display);
+    internal bool TheaterVideoVisible => Target && Player && Video && Theater && VideoVisible && MediaReady && !Error && !Advertisement &&
+        PlayerBounds is { } bounds && bounds.Width >= ViewportWidth * 0.6;
+
 }
 
 // An HTML element existing on the watch page is insufficient: wait for the requested
@@ -109,10 +118,10 @@ internal sealed class YouTubeWatchPlayback(int? startPositionMs = null, bool int
 // fullscreen so the watch page keeps its player controls and Escape handling.
 internal sealed class YouTubeWatchPlayer : IYouTubePlayer
 {
-    private enum DisplayFill { Checking, Verified, Windowed }
     private sealed record Settings(bool Loop, bool Paused, bool Mute, double Volume, long Restart = 0);
     private readonly BackgroundBrowser _browser;
     private readonly bool _interactive;
+    private readonly YouTubeWatchDisplay? _display;
     private readonly string _profile;
     private readonly CancellationTokenSource _stop = new();
     private readonly TaskCompletionSource _playing = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -123,10 +132,6 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
     private volatile string _status = "Waiting for YouTube watch page";
     private volatile bool _ready, _failed, _standby, _disposed, _revealed, _nativeFullscreen;
     private volatile YouTubeWatchException? _failure;
-    private volatile DisplayFill _displayFill;
-    private int? _browserWindowId;
-    private bool _requestedBrowserFullscreen;
-    private TimeSpan? _verifyFullscreenUntil;
     private Rectangle? _stageBounds;
     private (Rectangle Bounds, nint Owner)? _placement;
     private double _position = double.NaN, _duration = double.NaN;
@@ -135,9 +140,8 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
     public string Status => _status;
     public bool HasExited => _disposed || _failed || _browser.HasExited;
     public Exception? Failure => _failure;
-    public bool? DisplayFillVerified => _interactive && _displayFill != DisplayFill.Checking
-        ? _displayFill == DisplayFill.Verified
-        : null;
+    public string? DisplayMode => _display?.ConfirmedMode;
+    public bool? DisplayFillVerified => DisplayMode is { } mode ? mode == "fullscreen" : null;
     public double? PositionSeconds
     {
         get { var position = Volatile.Read(ref _position); return double.IsFinite(position) ? position : null; }
@@ -162,6 +166,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
             "--disable-renderer-backgrounding", "--disable-background-timer-throttling"];
         _browser = new(options.ExecutablePath, _profile, "about:blank", BackgroundBrowserControl.RemoveStalePort,
             arguments, startParked: true, browserWindow: interactive);
+        if (interactive) _display = new(_browser, display, bank == 0 ? "watch" : "watch-staging", request.RequestId);
         // The manager also has its own readiness timeout. Complete our diagnostic
         // first, leaving time for the manager to report the classified failure.
         var readySeconds = Math.Max(0.25, options.ReadyTimeoutSeconds - 0.25);
@@ -172,8 +177,11 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
     public async Task WaitForDisplayFillAsync(CancellationToken cancellation)
     {
         if (!_interactive) return;
-        try { await _displayChecked.Task.WaitAsync(TimeSpan.FromSeconds(3), cancellation); }
-        catch (TimeoutException) { /* An unverified but playable watch page can still be shown. */ }
+        try { await _displayChecked.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellation); }
+        catch (TimeoutException) { throw new YouTubeWatchException("The owned YouTube video did not become visible on the selected display."); }
+        if (_failure is { } failure) throw failure;
+        if (_display?.ConfirmedMode is null)
+            throw new YouTubeWatchException("The owned YouTube video ended before its presentation was verified.");
     }
 
     public void Update(bool loop, bool mute, double volume) => _settings = _settings with { Loop = loop, Mute = mute, Volume = volume };
@@ -202,14 +210,15 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
         {
             if (!_ready || _disposed || _standby || _failed) return false;
             if ((_interactive || _nativeFullscreen) && _placement == (bounds, experience)) return true;
-            if (!_browser.Place(bounds, _interactive ? 0 : experience)) return false;
+            if (!_browser.Place(bounds, _interactive ? 0 : experience, framed: _display?.UsesTheater == true)) return false;
             _placement = (bounds, experience);
             _revealed = true;
             return true;
         }
     }
 
-    public bool PresentationVisible(Rectangle bounds) => !_interactive || _browser.PresentationVisible(bounds);
+    public bool PresentationVisible(Rectangle bounds) => !_interactive ||
+        _browser.PresentationVisible(bounds, requireFill: (_display?.ConfirmedMode is null or "fullscreen") && _display?.UsesTheater != true);
 
     public bool FocusInteractive()
     {
@@ -229,56 +238,6 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
     {
         lock (_visibility)
             return _revealed && !_standby && !_disposed ? _placement?.Bounds : null;
-    }
-
-    private async Task VerifyInteractiveDisplayAsync(BackgroundBrowserControl control, YouTubeWatchSample sample,
-        Rectangle bounds, TimeSpan elapsed, string? requestId, CancellationToken token)
-    {
-        if (!_requestedBrowserFullscreen || sample.DisplayAction is "enter" or "exit")
-        {
-            _requestedBrowserFullscreen = true;
-            var fullscreen = sample.DisplayAction != "exit";
-            try
-            {
-                _browserWindowId ??= await control.GetOwnedWindowIdAsync(token);
-                await control.SetOwnedWindowFullscreenAsync(_browserWindowId.Value, fullscreen, token);
-                _verifyFullscreenUntil = fullscreen ? elapsed.Add(TimeSpan.FromSeconds(2)) : null;
-                if (!fullscreen) ReportDisplayFill(false, bounds, sample, requestId, userExited: true);
-            }
-            catch (InvalidOperationException)
-            {
-                _verifyFullscreenUntil = null;
-                ReportDisplayFill(false, bounds, sample, requestId);
-            }
-            return; // The sample predates the window-mode command.
-        }
-
-        var filled = false;
-        if (_browserWindowId is { } windowId && sample.FillsDisplay(bounds) && _browser.WindowFills(bounds))
-        {
-            try { filled = await control.IsOwnedWindowFullscreenAsync(windowId, token); }
-            catch (InvalidOperationException) { _browserWindowId = null; }
-        }
-        if (filled || _verifyFullscreenUntil is null || elapsed >= _verifyFullscreenUntil)
-        {
-            _verifyFullscreenUntil = null;
-            ReportDisplayFill(filled, bounds, sample, requestId);
-        }
-    }
-
-    private void ReportDisplayFill(bool filled, Rectangle bounds, YouTubeWatchSample sample, string? requestId, bool userExited = false)
-    {
-        var next = filled ? DisplayFill.Verified : DisplayFill.Windowed;
-        if (_displayFill != next)
-        {
-            var details = new { DisplayWidth = bounds.Width, DisplayHeight = bounds.Height, sample.ViewportWidth,
-                sample.ViewportHeight, sample.PixelRatio, sample.PlayerBounds, UserExited = userExited };
-            if (filled) PhotoBooth.Diagnostics.Telemetry.Info("YouTubeWatchDisplayFillConfirmed", details, requestId);
-            else if (userExited) PhotoBooth.Diagnostics.Telemetry.Info("YouTubeWatchFullscreenExited", details, requestId);
-            else PhotoBooth.Diagnostics.Telemetry.Warning("YouTubeWatchDisplayFillUnavailable", details, requestId);
-            _displayFill = next;
-        }
-        _displayChecked.TrySetResult();
     }
 
     private async Task MonitorAsync(string profile, string videoId, string? requestId, double readySeconds, int? startPositionMs,
@@ -346,7 +305,8 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
                             preferFullscreenButton: fullscreenButtonPressed is null, interactive: _interactive,
                             applyAudio: !interactiveVisible || applied is null || applied.Mute != settings.Mute || applied.Volume != settings.Volume,
                             applyTransport: !interactiveVisible || appliedPause != paused || settings.Restart != restart,
-                            showRestoreFullscreen: _displayFill == DisplayFill.Windowed),
+                            showRestoreFullscreen: _display?.ConfirmedMode is "windowed" or "theater",
+                            theaterLayout: _display?.UsesTheater == true),
                         returnByValue = true,
                         userGesture = true
                     }, phaseToken);
@@ -385,8 +345,11 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
                     if (playback.Ended) { _status = "Ended"; return; }
                     if (playback.Ready)
                     {
-                        if (_interactive && sample.Target && sample.Player && PresentationBounds() is { } presentation)
-                            await VerifyInteractiveDisplayAsync(control, sample, presentation, watch.Elapsed, requestId, token);
+                        if (_display is { } display && sample.Target && sample.Player && PresentationBounds() is { } presentation)
+                        {
+                            await display.VerifyAsync(control, sample, presentation, watch.Elapsed, token);
+                            if (display.ConfirmedMode is not null) _displayChecked.TrySetResult();
+                        }
                         _status = paused || interactiveVisible && sample.Paused && !sample.Advertisement ? "Paused" : "Playing";
                         _ready = true;
                         _playing.TrySetResult();
@@ -507,7 +470,7 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
 
     internal static string WatchExpression(string videoId, bool paused, bool loop, bool restart, bool mute, double volume,
         int? startPositionMs, bool requestFullscreen, bool preferFullscreenButton, bool interactive, bool applyAudio,
-        bool applyTransport, bool showRestoreFullscreen = false) => $$"""
+        bool applyTransport, bool showRestoreFullscreen = false, bool theaterLayout = false) => $$"""
         (()=>{
             const sample={target:false,player:false,video:false,advertisement:false,error:false,fullscreen:false,
                 paused:true,ended:false,mediaReady:false,position:0,restarted:false,page:'other'};
@@ -550,6 +513,22 @@ internal sealed class YouTubeWatchPlayer : IYouTubePlayer
                 sample.playerBounds={left:bounds.left,top:bounds.top,width:bounds.width,height:bounds.height};
                 sample.displayAction=root.getAttribute(actionAttribute);
                 root.removeAttribute(actionAttribute);
+                const theaterLayout={{(theaterLayout ? "true" : "false")}};
+                if(theaterLayout&&sample.displayAction!=='enter'){
+                    root.removeAttribute(layoutAttribute);
+                    const watch=document.querySelector('ytd-watch-flexy');
+                    sample.theater=!!watch?.hasAttribute('theater');
+                    const sizeButton=player.querySelector('button.ytp-size-button');
+                    if(!sample.theater&&!sample.advertisement&&visible(sizeButton)&&!sizeButton.disabled&&
+                        sizeButton.getAttribute('aria-disabled')!=='true'&&!root.hasAttribute('data-saftthings-theater-requested')){
+                        root.setAttribute('data-saftthings-theater-requested','');
+                        sizeButton.click();
+                    }
+                    const videoBounds=video.getBoundingClientRect();
+                    sample.videoVisible=visible(video)&&videoBounds.width>0&&videoBounds.height>0&&
+                        videoBounds.left>=-2&&videoBounds.top>=-2&&videoBounds.right<=innerWidth+2&&videoBounds.bottom<=innerHeight+2;
+                }
+                else root.removeAttribute('data-saftthings-theater-requested');
                 const restore=document.getElementById('saftthings-restore-fullscreen');
                 if(restore)restore.hidden=!{{(showRestoreFullscreen ? "true" : "false")}}||!!fullscreenElement;
             }

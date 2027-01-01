@@ -778,7 +778,9 @@ internal sealed partial class ExperienceHost
             spotifyViewReady, visualMode,
             videoAttempt = _liveVideoAttempt, videoFailure = _liveVideoFailure, videoStatus = playback?.Status,
             displayFillVerified = playback?.DisplayFillVerified,
-            displayRecovery = playback?.DisplayFillVerified == false ? "Choose Restore full screen on the YouTube page." : null,
+            displayMode = playback?.DisplayMode,
+            displayRecovery = playback?.DisplayMode == "theater" ? "YouTube is playing in Theater mode. Choose Restore full screen to retry fullscreen." :
+                playback?.DisplayFillVerified == false ? "Choose Restore full screen on the YouTube page." : null,
             videoStarted = _liveProvider == "youtube" && _liveVideoStarted };
     }
 
