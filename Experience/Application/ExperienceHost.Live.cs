@@ -16,7 +16,7 @@ internal sealed partial class ExperienceHost
     private string? _liveItemId, _liveDisplay, _liveVideoRequest, _liveProvider, _liveDeviceId;
     private string? _liveVideoAttempt, _liveVideoFailure;
     private string? _liveConfirmedTrackId, _liveQueuedForItemId, _liveQueuedTrackId;
-    private bool _liveVideoVisible, _liveSpotifyWindowFallback;
+    private bool _liveVideoVisible;
     private bool _liveVideoStarted;
     private volatile bool _liveUpdateProtected;
     internal bool LiveUpdateProtected => _liveUpdateProtected;
@@ -567,6 +567,9 @@ internal sealed partial class ExperienceHost
             _liveVideoAttempt = videoId;
             _liveVideoFailure = null;
             _liveVideoRequest = requestId;
+            KeepLiveSpotifyMinimized();
+            if (!_youtube.Active(display) && _streaming?.State.ActiveProviderId is null)
+                _displays.ShowLiveVisualization(display);
             if (audio)
             {
                 _liveProvider = "youtube";
@@ -609,7 +612,7 @@ internal sealed partial class ExperienceHost
             {
                 previous = _liveVideoRequest;
                 _liveVideoRequest = null;
-                if (_liveVideoVisible) await RestoreLiveSpotifyViewAsync(retained, token);
+                if (_liveVideoVisible) RestoreLiveVisualization(retained);
                 _liveVisibleVideoRequest = null;
             }
             finally { _spotifyViewGate.Release(); }
@@ -619,7 +622,7 @@ internal sealed partial class ExperienceHost
             _liveItemId = itemId;
             _liveVideoAttempt = null;
             _liveVideoFailure = null;
-            LiveSpotifyFallback();
+            MarkLiveSpotifyReady();
             return;
         }
         await PrepareLivePresentationAsync(itemId, "spotify", async (surface, display) =>
@@ -628,28 +631,10 @@ internal sealed partial class ExperienceHost
             await _displays.AllowConfiguredBackgroundAsync(display);
             await ClearLiveFadeAsync(surface, display, token);
             _spotifyVisual = "gforce";
-            // Show Spotify's window while G-Force actually becomes ready. Missing,
-            // failing, or slow visualization software must not produce a blank display.
-            await PresentSpotifyAsync(surface, display, true, token);
-            try
-            {
-                _ = VisualizationManager.Executable(_options.Visualization);
-                _displays.ShowSpotifyVisualization(display, false);
-                var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
-                while (!_displays.SpotifyVisualizationReady(display) && DateTimeOffset.UtcNow < deadline)
-                {
-                    await Task.Delay(100, token);
-                    _displays.Refresh();
-                }
-                if (_displays.SpotifyVisualizationReady(display))
-                {
-                    _spotifyInFront = false;
-                    SpotifyApplication.MinimizeWindow(_selectedSpotifyWindow);
-                    YieldSpotifyDisplay(null);
-                }
-                else _displays.ShowSpotifyVisualization(display, true);
-            }
-            catch (FileNotFoundException) { }
+            _displays.ShowLiveVisualization(display);
+            KeepLiveSpotifyMinimized();
+            _spotifySessionDisplay = display;
+            _selectedSpotifyWindow = await _spotifyApplication.OpenWindowAsync(_options.Spotify, surface.Bounds, token, show: false);
             _livePhase = "ready";
         }, token);
     }
@@ -667,26 +652,13 @@ internal sealed partial class ExperienceHost
             if (!Matches()) return;
             if (visible)
             {
-                if (!_liveVideoVisible) _liveSpotifyWindowFallback = _spotifyInFront;
                 _liveVideoVisible = true;
                 _liveVisibleVideoRequest = request.RequestId;
-                _displays.ShowSpotifyVisualization(display, true);
-                SpotifyApplication.MinimizeWindow(_selectedSpotifyWindow);
-                _spotifyInFront = false;
-                YieldSpotifyDisplay(null);
+                KeepLiveSpotifyMinimized();
+                _displays.ShowLiveVisualization(display, videoVisible: true);
                 _displays.YieldToExternalPlayer(interactive ? display : null);
             }
-            else
-            {
-                _displays.YieldToExternalPlayer(null);
-                _liveVisibleVideoRequest = null;
-                if (request.Source == "NexusLiveAudio" && _spotifySessionDisplay != display)
-                {
-                    _liveVideoVisible = false;
-                    await _displays.AllowConfiguredBackgroundAsync(display);
-                }
-                else await RestoreLiveSpotifyViewAsync(display, token);
-            }
+            else RestoreLiveVisualization(display);
         }
         finally { _spotifyViewGate.Release(); }
     }
@@ -697,38 +669,32 @@ internal sealed partial class ExperienceHost
         try
         {
             if (_standby || request.RequestId != _liveVideoRequest || _liveDisplay != display ||
-                _displays.Select(display) is not { } surface || LiveSpotifyViewReady(display)) return;
+                _streaming?.State.ActiveProviderId is not null) return;
 
-            // Prepare the visual fallback while Nexus retains ownership of the playback queue.
-            await PresentSpotifyAsync(surface, display, false, token);
-            var started = System.Diagnostics.Stopwatch.GetTimestamp();
-            while (!_displays.SpotifyVisualizationReady(display) &&
-                System.Diagnostics.Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(2))
-            {
-                await Task.Delay(100, token);
-                _displays.Refresh();
-            }
-            if (!_displays.SpotifyVisualizationReady(display))
-                await PresentSpotifyAsync(surface, display, true, token, activate: false);
+            RestoreLiveVisualization(display);
         }
         finally { _spotifyViewGate.Release(); }
     }
 
-    private bool LiveSpotifyViewReady(string display) => _spotifyInFront
-        ? SpotifyApplication.WindowReady(_selectedSpotifyWindow) : _displays.SpotifyVisualizationReady(display);
+    private bool LiveSpotifyViewReady(string display) =>
+        _displays.LiveVisualization(display) is "gforce" or "experience";
 
-    private async Task RestoreLiveSpotifyViewAsync(string display, CancellationToken token)
+    private void RestoreLiveVisualization(string display)
     {
         _liveVideoVisible = false;
-        if (!_liveSpotifyWindowFallback)
-        {
-            _spotifyInFront = false;
-            YieldSpotifyDisplay(null);
-            _displays.ShowSpotifyVisualization(display, false);
-            if (_displays.SpotifyVisualizationReady(display)) return;
-        }
-        var surface = _displays.Select(display) ?? throw new InvalidOperationException("Beta display is unavailable.");
-        await PresentSpotifyAsync(surface, display, true, token);
+        _liveVisibleVideoRequest = null;
+        _displays.ShowLiveVisualization(display);
+        _displays.YieldToExternalPlayer(null);
+    }
+
+    private void KeepLiveSpotifyMinimized()
+    {
+        if (_liveDisplay is null) return;
+        DisposeSpotifyWindowGuard();
+        _spotifyInFront = false;
+        YieldSpotifyDisplay(null);
+        _hotkeys.RegisterSpotifyView(false);
+        _spotifyApplication.MinimizeCurrentWindow();
     }
 
     private async Task ClearLiveFadeAsync(MainWindow surface, string display, CancellationToken token)
@@ -743,7 +709,7 @@ internal sealed partial class ExperienceHost
         }
     }
 
-    private void LiveSpotifyFallback()
+    private void MarkLiveSpotifyReady()
     {
         _liveVideoRequest = null;
         _liveVideoVisible = false;
@@ -800,8 +766,8 @@ internal sealed partial class ExperienceHost
                 _ => _liveVideoStarted ? "unconfirmed" : "starting",
             };
         }
-        var spotifyViewReady = _liveVideoVisible ||
-            _liveDisplay is { } activeDisplay && LiveSpotifyViewReady(activeDisplay);
+        var visualMode = _liveVideoVisible ? "youtube" : _displays.LiveVisualization(_liveDisplay);
+        var spotifyViewReady = visualMode is "youtube" or "gforce" or "experience";
         if (_liveProvider == "spotify" && _livePhase is "ready" or "recovering")
             _livePhase = !spotifyRunning ? "idle" : spotifyViewReady ? "ready" : "recovering";
         return new { itemId = _liveItemId, provider = _liveProvider, phase = _livePhase,
@@ -809,7 +775,7 @@ internal sealed partial class ExperienceHost
             durationSeconds = _liveProvider == "youtube" ? _liveDuration : playback?.Duration,
             host = _options.EffectiveDeviceName, spotifyRunning, videoVisible = _liveVideoVisible && playback?.Visible == true,
             deviceVerified = _liveProvider == "youtube" && _liveVideoStarted && _livePhase is "playing" or "paused" or "ended",
-            spotifyViewReady, visualMode = _liveVideoVisible ? "youtube" : _spotifyInFront ? "spotify" : "gforce",
+            spotifyViewReady, visualMode,
             videoAttempt = _liveVideoAttempt, videoFailure = _liveVideoFailure, videoStatus = playback?.Status,
             displayFillVerified = playback?.DisplayFillVerified,
             displayRecovery = playback?.DisplayFillVerified == false ? "Choose Restore full screen on the YouTube page." : null,
@@ -842,6 +808,7 @@ internal sealed partial class ExperienceHost
         finally
         {
             if (yieldedToPlayer) _displays.YieldToExternalPlayer(null);
+            _displays.ShowLiveVisualization(null);
         }
         if (releasedVideo && display is not null && !_youtube.Active(display))
         {
