@@ -140,7 +140,7 @@ internal sealed class SpotifyApplication : ISpotifyApplication
     private static string NormalizeMediaLabel(string? label) =>
         string.Join(' ', (label ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
-    internal async Task<nint> OpenWindowAsync(SpotifyOptions options, Rectangle bounds, CancellationToken token, bool show = true, bool activate = true)
+    internal async Task<nint> OpenWindowAsync(SpotifyOptions options, Rectangle bounds, CancellationToken token, bool show = true)
     {
         var window = FindWindow();
         if (window == 0)
@@ -160,8 +160,8 @@ internal sealed class SpotifyApplication : ISpotifyApplication
             MinimizeWindow(window);
             return window;
         }
-        ShowWindowAsync(window, activate ? 9 : 4); // Restore the minimized window, optionally without activation.
-        if (!SetWindowPos(window, 0, bounds.X, bounds.Y, bounds.Width, bounds.Height, activate ? 0x4040u : 0x4050u))
+        ShowWindowAsync(window, 9); // Restore the minimized window.
+        if (!SetWindowPos(window, 0, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x4040u))
             throw new InvalidOperationException("Spotify opened, but its window could not be moved to the Theater display.");
         var placement = Stopwatch.GetTimestamp();
         while (!WindowReady(window) || System.Windows.Forms.Screen.FromHandle(window).Bounds != bounds)
@@ -170,7 +170,7 @@ internal sealed class SpotifyApplication : ISpotifyApplication
                 throw new InvalidOperationException("Spotify's window did not appear on the Theater display.");
             await Task.Delay(50, token);
         }
-        if (activate) SetForegroundWindow(window);
+        SetForegroundWindow(window);
         return window;
     }
 
@@ -180,6 +180,8 @@ internal sealed class SpotifyApplication : ISpotifyApplication
         var window = FindWindow();
         return WindowReady(window) ? System.Windows.Forms.Screen.FromHandle(window).DeviceName : null;
     }
+    internal void MinimizeCurrentWindow() => MinimizeWindow(FindWindow());
+
     internal static void MinimizeWindow(nint window)
     {
         if (!WindowReady(window)) return;

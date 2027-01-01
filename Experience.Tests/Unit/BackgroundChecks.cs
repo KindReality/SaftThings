@@ -49,6 +49,10 @@ internal static class BackgroundChecks
         }
         finally { Directory.Delete(root, true); }
         YouTubeWatchChecks.Run();
+        Check(DisplayManager.UsesLiveFallback(true, false, false), "Live startup or G-Force loss shows the Experience fallback.");
+        Check(!DisplayManager.UsesLiveFallback(true, false, true), "A visible G-Force window replaces the fallback.");
+        Check(!DisplayManager.UsesLiveFallback(true, true, false), "The fallback stays behind a confirmed YouTube presentation.");
+        Check(!DisplayManager.UsesLiveFallback(false, false, false), "Stop, standby, or a disconnected display hides the fallback.");
         await OnDispatcher(ManagerChecks);
     }
     private static async Task ManagerChecks()
@@ -81,7 +85,7 @@ internal static class BackgroundChecks
                 await handoff.Task.WaitAsync(token);
             }, restorePlaybackView: (_, _, _) =>
             {
-                Check(surface.Covered, "The Spotify view is restored while the display is black.");
+                Check(surface.Covered, "The Experience visual is restored before the curtain lifts.");
                 fallbackViews++;
                 return Task.CompletedTask;
             });
@@ -226,19 +230,22 @@ internal static class BackgroundChecks
             "Windowed playback remains available without a false display-fill confirmation or a blackout.");
         await manager.ReleaseAsync(surface.DisplayName, CancellationToken.None);
 
-        var failedAudio = audio with { RequestId = "audio-missing" };
+        var failedAudio = audio with { Value = "GGGGGGGGGGG", RequestId = "audio-missing" };
         manager.Handle(surface, failedAudio);
         await Until(() => players.Count == 14);
-        players[13].Playing.TrySetException(new YouTubeEmbedException(100));
+        players[13].Playing.TrySetException(new YouTubeEmbedException(150));
+        await Until(() => players.Count == 15);
+        Check(players[14].Watch && fallbackViews == 0, "Live waits for the watch-page retry before restoring the fallback.");
+        players[14].Playing.TrySetException(new YouTubeWatchException("Unavailable"));
         await Until(() => reports.Contains(("audio-missing", "youtube.failed")));
         Check(fallbackViews == 1 && !surface.Covered && !manager.Active(surface.DisplayName),
-            "A failed audio video restores Spotify behind the curtain, then fades it in and releases the request.");
+            "Both Live video attempts failing restore the Experience visual and clear the curtain.");
 
         var cancelledAudio = audio with { RequestId = "audio-cancelled" };
         manager.Handle(surface, cancelledAudio);
-        await Until(() => players.Count == 15);
+        await Until(() => players.Count == 16);
         manager.CancelPending(surface.DisplayName, cancelledAudio.RequestId!);
-        await Until(() => players[14].Disposed && !surface.Covered);
+        await Until(() => players[15].Disposed && !surface.Covered);
         Check(!reports.Any(report => report.Id == cancelledAudio.RequestId),
             "Cancelling a startup removes the blackout and leaves the existing source alone.");
     }

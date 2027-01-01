@@ -60,7 +60,7 @@ internal sealed partial class ExperienceHost
         }, "Restore the selected Spotify output");
     }
 
-    private async Task PresentSpotifyAsync(MainWindow surface, string display, bool showSpotify, CancellationToken token, bool activate = true)
+    private async Task PresentSpotifyAsync(MainWindow surface, string display, bool showSpotify, CancellationToken token)
     {
         _spotifySessionDisplay = display;
         _spotifyInFront = showSpotify;
@@ -69,7 +69,7 @@ internal sealed partial class ExperienceHost
         try
         {
             DisposeSpotifyWindowGuard();
-            _selectedSpotifyWindow = await _spotifyApplication.OpenWindowAsync(_options.Spotify, surface.Bounds, token, showSpotify, activate);
+            _selectedSpotifyWindow = await _spotifyApplication.OpenWindowAsync(_options.Spotify, surface.Bounds, token, showSpotify);
             if (showSpotify)
             {
                 _spotifyWindowGuard = new TopmostGuard(_selectedSpotifyWindow, System.Windows.Threading.Dispatcher.CurrentDispatcher,
@@ -169,6 +169,7 @@ internal sealed partial class ExperienceHost
         await _spotifyViewGate.WaitAsync(token);
         try
         {
+            if (_liveDisplay is not null) throw new InvalidOperationException("Live controls the presentation on this computer.");
             if (_standby) throw new InvalidOperationException("Experience is in standby.");
             var display = _spotifySessionDisplay ?? throw new InvalidOperationException("Select Spotify first.");
             var surface = _displays.Select(display) ?? throw new InvalidOperationException("Streaming display window is unavailable.");
@@ -186,6 +187,7 @@ internal sealed partial class ExperienceHost
         await _spotifyViewGate.WaitAsync(token);
         try
         {
+            if (_liveDisplay is not null) throw new InvalidOperationException("Live controls the presentation on this computer.");
             if (_standby) throw new InvalidOperationException("Experience is in standby.");
             var display = _spotifySessionDisplay ?? throw new InvalidOperationException("Select Spotify before changing its view.");
             var surface = _displays.Select(display) ?? throw new InvalidOperationException("Streaming display window is unavailable.");
