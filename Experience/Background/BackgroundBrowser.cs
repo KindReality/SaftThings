@@ -91,22 +91,36 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
         }
         if (bounds is { } placement)
         {
-            RemoveFrame(window);
+            SetFrame(window, framed: false);
             SetWindowPos(window, new nint(1), placement.X, placement.Y, placement.Width, placement.Height, 0x4030);
         }
         return true;
     }
-    private static void RemoveFrame(nint window)
+    private const long FrameStyle = 0x00C00000L | 0x00040000L | 0x00800000L;
+    private long? _originalFrameStyle;
+
+    private bool SetFrame(nint window, bool framed)
     {
         var style = GetWindowLongPtr(window, -16).ToInt64();
-        var borderless = style & ~(0x00C00000L | 0x00040000L | 0x00800000L);
-        if (style != borderless) SetWindowLongPtr(window, -16, (nint)borderless);
+        _originalFrameStyle ??= style & FrameStyle;
+        var next = (style & ~FrameStyle) | (framed ? _originalFrameStyle.Value : 0);
+        if (style == next) return false;
+        SetWindowLongPtr(window, -16, (nint)next);
+        return true;
     }
-    internal bool Place(Rectangle bounds, nint experience)
+
+    internal void SetFrame(bool framed)
+    {
+        var window = Window();
+        if (window != 0 && SetFrame(window, framed))
+            SetWindowPos(window, 0, 0, 0, 0, 0, 0x0237); // Frame changed; keep size, position, activation and z-order.
+    }
+
+    internal bool Place(Rectangle bounds, nint experience, bool framed = false)
     {
         if (_standby) return false;
         var window = Window(); if (window == 0) return false;
-        RemoveFrame(window);
+        SetFrame(window, framed);
         ShowWindowAsync(window, 4);
         var controllerEditing = PhotoBooth.Windows.ConfigurationShortcut.ControllerFocused &&
             !PhotoBooth.Windows.ConfigurationShortcut.ExperiencePresentsOn(window);
@@ -132,12 +146,12 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
         }
         return placed;
     }
-    internal bool PresentationVisible(Rectangle bounds)
+    internal bool PresentationVisible(Rectangle bounds, bool requireFill = true)
     {
         var window = Window();
         if (_standby || window == 0 || IsIconic(window)) return false;
         _guard?.EnsureTopmost("ExternalPlayerVisibility");
-        return WindowFills(window, bounds) &&
+        return (requireFill ? WindowFills(window, bounds) : WindowOnDisplay(window, bounds)) &&
             !PhotoBooth.Windows.ConfigurationShortcut.ControllerCovers(window, bounds);
     }
 
@@ -146,6 +160,30 @@ internal sealed class BackgroundBrowser : IAsyncDisposable
         var window = Window();
         return !_standby && window != 0 && !IsIconic(window) && WindowFills(window, bounds);
     }
+
+    internal Rectangle? NativeWindowBounds()
+    {
+        var window = Window();
+        return window != 0 && GetWindowRect(window, out var rect)
+            ? Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom) : null;
+    }
+
+    internal bool AlignFullscreenWindow(Rectangle bounds)
+    {
+        var window = Window();
+        return !_standby && window != 0 && !IsIconic(window) &&
+            SetWindowPos(window, 0, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x4034);
+    }
+
+    internal bool WindowOnDisplay(Rectangle bounds)
+    {
+        var window = Window();
+        return !_standby && window != 0 && !IsIconic(window) && WindowOnDisplay(window, bounds);
+    }
+
+    private static bool WindowOnDisplay(nint window, Rectangle bounds) =>
+        GetWindowRect(window, out var rect) && rect.Right > rect.Left && rect.Bottom > rect.Top &&
+        bounds.Contains(rect.Left + (rect.Right - rect.Left) / 2, rect.Top + (rect.Bottom - rect.Top) / 2);
 
     private static bool WindowFills(nint window, Rectangle bounds) =>
         GetWindowRect(window, out var rect) &&

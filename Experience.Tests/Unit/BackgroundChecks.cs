@@ -225,9 +225,11 @@ internal static class BackgroundChecks
             "A previously refused Live embed starts directly on the normal watch page.");
         players[12].Playing.TrySetResult();
         players[12].DisplayFillVerified = false;
+        players[12].DisplayMode = "theater";
         await Until(() => reports.Contains(("interactive-repeat", "youtube.playing")));
-        Check(!surface.Covered && manager.LivePlayback(surface.DisplayName, "interactive-repeat")?.DisplayFillVerified == false,
-            "Windowed playback remains available without a false display-fill confirmation or a blackout.");
+        var theater = manager.LivePlayback(surface.DisplayName, "interactive-repeat");
+        Check(!surface.Covered && theater is { DisplayFillVerified: false, DisplayMode: "theater" },
+            "Live reports a visible Theater presentation without calling it fullscreen.");
         await manager.ReleaseAsync(surface.DisplayName, CancellationToken.None);
 
         var failedAudio = audio with { Value = "GGGGGGGGGGG", RequestId = "audio-missing" };
@@ -273,6 +275,7 @@ internal static class BackgroundChecks
         public bool PresentationVisible(Rectangle bounds) => WindowVisible;
         public string Status => CurrentStatus; public bool HasExited => Disposed;
         public bool? DisplayFillVerified { get; set; }
+        public string? DisplayMode { get; set; }
         public Task WaitPlayingAsync(CancellationToken token) => Playing.Task.WaitAsync(token);
         public Task WaitForDisplayFillAsync(CancellationToken token)
         {
