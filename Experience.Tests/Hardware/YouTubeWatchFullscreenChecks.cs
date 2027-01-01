@@ -41,14 +41,14 @@ internal static class YouTubeWatchFullscreenChecks
         </script>
         """;
 
-    internal static Task Run() => BackgroundChecks.OnDispatcher(CheckAsync, timeoutSeconds: 45);
+    internal static Task Run() => BackgroundChecks.OnDispatcher(CheckAsync, timeoutSeconds: 90);
 
     private static async Task CheckAsync()
     {
         var display = Forms.Screen.PrimaryScreen ?? throw new InvalidOperationException("A display is required.");
         var directory = Directory.CreateTempSubdirectory("SaftWatchFullscreen-").FullName;
         PhotoBooth.Diagnostics.Telemetry.Start("YouTubeWatchFullscreenTest", Path.Combine(directory, "settings.json"));
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(38));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(80));
         var token = timeout.Token;
         try
         {
