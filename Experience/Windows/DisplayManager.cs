@@ -11,11 +11,14 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
 {
     private readonly Dictionary<string, MainWindow> _windows = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _youtubeMasks = new(StringComparer.OrdinalIgnoreCase);
+    private string? _liveVisualizationDisplay;
     private readonly HashSet<string> _spotifyVisualizationMasks = new(StringComparer.OrdinalIgnoreCase);
 
     internal void SetYouTubeMask(string display, bool visible)
     {
         SetBackgroundMask(_youtubeMasks, display, visible);
+        if (string.Equals(_liveVisualizationDisplay, display, StringComparison.OrdinalIgnoreCase))
+            RefreshLiveVisualizations();
     }
 
     private void SetBackgroundMask(HashSet<string> owners, string display, bool visible)
@@ -60,10 +63,25 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
     internal void ShowSpotifyVisualization(string? display, bool spotifyInFront)
     {
         _visualizations.SpotifyDisplay = display;
-        _visualizations.SpotifyInFront = spotifyInFront;
+        _visualizations.SpotifyCovered = spotifyInFront;
         Refresh();
     }
-    internal bool SpotifyVisualizationReady(string display) => _visualizations.Ready(display);
+    internal void ShowLiveVisualization(string? display, bool videoVisible = false)
+    {
+        if (string.Equals(_liveVisualizationDisplay, display, StringComparison.OrdinalIgnoreCase) &&
+            (display is null || _visualizations.SpotifyCovered == videoVisible)) return;
+        _liveVisualizationDisplay = display;
+        if (display is not null) _visualizations.Allow(display);
+        ShowSpotifyVisualization(display, videoVisible);
+    }
+
+    internal string LiveVisualization(string? display)
+    {
+        if (display is null || !string.Equals(display, _liveVisualizationDisplay, StringComparison.OrdinalIgnoreCase))
+            return "idle";
+        if (_visualizations.SpotifyVisible(display)) return "gforce";
+        return _windows.TryGetValue(display, out var window) && window.LiveFallbackVisible ? "experience" : "idle";
+    }
     internal void YieldToExternalPlayer(string? display)
     {
         foreach (var (name, window) in _windows)
@@ -121,7 +139,7 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
             _restoreIcon.MouseClick += (_, args) => { if (args.Button == Forms.MouseButtons.Left) RestoreFromTray(); };
             _restoreIcon.Visible = true;
         }
-        if (!standby) _visualizations.Refresh(_options, _windows.Values);
+        RefreshLiveVisualizations();
         UpdateLeds();
     }
     internal void RestoreFromTray()
@@ -198,6 +216,26 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
             accepted |= _textDisplay.Show(screen.DeviceName, screen.Bounds, request, priority, currentSpotifyTrack);
         return accepted;
     }
+    private void RefreshLiveVisualizations()
+    {
+        _visualizations.Refresh(_options, _windows.Values);
+        foreach (var (display, window) in _windows)
+        {
+            var visualizer = _visualizations.SpotifyVisible(display);
+            var fallback = UsesLiveFallback(
+                string.Equals(_liveVisualizationDisplay, display, StringComparison.OrdinalIgnoreCase) &&
+                ((IBackgroundSurface)window).Connected,
+                _visualizations.SpotifyCovered || _youtubeMasks.Contains(display),
+                visualizer);
+            if (fallback) window.SetLiveFallback(true);
+            SetBackgroundMask(_spotifyVisualizationMasks, display, visualizer || (fallback && window.LiveFallbackVisible));
+            if (!fallback) window.SetLiveFallback(false);
+        }
+    }
+
+    internal static bool UsesLiveFallback(bool connectedLiveDisplay, bool videoVisible, bool visualizerVisible) =>
+        connectedLiveDisplay && !videoVisible && !visualizerVisible;
+
     public void Refresh()
     {
         if (_disposed)
@@ -255,9 +293,7 @@ internal sealed class DisplayManager(Dispatcher _dispatcher, PointCalibration _c
         // Retain disconnected windows invisibly, ready for the same display to return.
         foreach (var window in _windows.Values)
             window.RefreshDisplay();
-        _visualizations.Refresh(_options, _windows.Values);
-        foreach (var display in _windows.Keys)
-            SetBackgroundMask(_spotifyVisualizationMasks, display, _visualizations.SpotifyVisible(display));
+        RefreshLiveVisualizations();
         _captures.Refresh(_options, _windows.Values);
         _homeAssistant.Refresh(_options, _windows.Values);
         _textDisplay.Refresh(screens);

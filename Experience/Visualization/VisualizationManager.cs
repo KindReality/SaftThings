@@ -43,10 +43,11 @@ internal sealed class VisualizationManager : IAsyncDisposable
         Id = "spotify-visualization", Name = "G-Force", Type = "visualization"
     };
     internal string? SpotifyDisplay { get; set; }
-    internal bool SpotifyInFront { get; set; }
+    internal bool SpotifyCovered { get; set; }
+    internal void Allow(string display) => _externalBackgrounds.Remove(display);
     internal Task SuppressAsync(string display, bool suppressed)
     {
-        if (!suppressed) { _externalBackgrounds.Remove(display); return Task.CompletedTask; }
+        if (!suppressed) { Allow(display); return Task.CompletedTask; }
         _externalBackgrounds.Add(display);
         if (_instances.TryGetValue(display, out var state))
         {
@@ -56,10 +57,11 @@ internal sealed class VisualizationManager : IAsyncDisposable
         return Task.CompletedTask;
     }
     internal bool Ready(string display) => _instances.TryGetValue(display, out var state) && state.Owner is not null && state.Fullscreen != 0;
-    internal bool SpotifyVisible(string display) => !_standby && !SpotifyInFront && !_externalBackgrounds.Contains(display) &&
+    internal bool SpotifyVisible(string display) => !_standby && !SpotifyCovered && !_externalBackgrounds.Contains(display) &&
         string.Equals(SpotifyDisplay, display, StringComparison.OrdinalIgnoreCase) &&
         _instances.TryGetValue(display, out var state) && state.Owner is not null &&
-        state.Fullscreen != 0 && GForceWindow.Visible(state.Fullscreen);
+        state.Fullscreen != 0 && GForceWindow.Visible(state.Fullscreen) &&
+        GForceWindow.Bounds(state.Fullscreen) == state.Bounds && !GForceWindow.IsHung(state.Fullscreen);
     private readonly AsyncTaskScope _tasks = new("Visualizations");
     private bool _standby;
     private DateTimeOffset _standbyAt;
@@ -175,7 +177,7 @@ internal sealed class VisualizationManager : IAsyncDisposable
                     state.Polling = true;
                     _tasks.Run(_ => PollControlAsync(window.DisplayName, state), "Enforce visualization automatic changes off");
                 }
-                if (spotify && SpotifyInFront)
+                if (spotify && SpotifyCovered)
                 {
                     GForceWindow.Hide(process.Id);
                     if (state.Fullscreen == 0) state.Started = now;
@@ -186,20 +188,30 @@ internal sealed class VisualizationManager : IAsyncDisposable
                     var visualizer = GForceWindow.Find(process.Id, GForceWindow.MainClass, includeHidden: true);
                     if (visualizer == 0)
                     {
+                        if (state.Fullscreen != 0)
+                            throw new InvalidOperationException("G-Force lost its presentation window.");
                         if (now - state.Started > TimeSpan.FromSeconds(30))
                             throw new TimeoutException("G-Force window did not become ready.");
                         continue;
                     }
-                    if (state.Fullscreen == 0 || GForceWindow.Bounds(visualizer) != display.Bounds)
+                    if (GForceWindow.IsHung(visualizer))
+                        throw new InvalidOperationException("G-Force is not responding to window messages.");
+                    if (state.Fullscreen != visualizer || GForceWindow.Bounds(visualizer) != display.Bounds)
                         GForceWindow.PlaceBorderless(visualizer, display.Bounds, window.Handle);
-                    if (GForceWindow.Find(process.Id, GForceWindow.MainClass) == 0)
+                    if (!GForceWindow.Visible(visualizer))
                         GForceWindow.ShowWithoutActivation(visualizer);
-                    // Keep the owned player immediately below the Experience
-                    // surface, like a configured visualization or background.
+                    if (!GForceWindow.Visible(visualizer) || GForceWindow.Bounds(visualizer) != display.Bounds)
+                    {
+                        if (now - state.Started > TimeSpan.FromSeconds(30))
+                            throw new TimeoutException("G-Force did not fill the presentation display.");
+                        continue;
+                    }
+                    // Keep the owned player immediately below the Experience mask.
                     GForceWindow.Behind(visualizer, window.Handle);
-                    if (state.Fullscreen == 0)
+                    if (state.Fullscreen != visualizer)
                         Telemetry.Info("SpotifyVisualizationReady", new { window.DisplayName, ProcessId = process.Id });
                     state.Fullscreen = visualizer;
+                    if (now - state.Started > TimeSpan.FromSeconds(30)) state.Failures = 0;
                     continue;
                 }
                 var fullscreen = GForceWindow.Find(process.Id, GForceWindow.FullscreenClass);
@@ -365,7 +377,7 @@ internal sealed class VisualizationManager : IAsyncDisposable
     }
 
     private bool ShowsNowPlaying(string display, Instance instance) =>
-        !_standby && instance.Owner is not null && instance.Fullscreen != 0 && !SpotifyInFront &&
+        !_standby && instance.Owner is not null && instance.Fullscreen != 0 && !SpotifyCovered &&
         string.Equals(SpotifyDisplay, display, StringComparison.OrdinalIgnoreCase);
 
     private async Task PollNowPlayingAsync(string display, Instance instance, CancellationToken token)

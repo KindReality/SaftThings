@@ -450,6 +450,7 @@ internal sealed partial class ExperienceHost : IAsyncDisposable
             beforeReveal: BeforeYouTubeRevealAsync, restorePlaybackView: RestoreFailedLiveVideoViewAsync);
         _audioPoll.Tick += (_, _) =>
         {
+            KeepLiveSpotifyMinimized();
             _youtube.Refresh();
             RefreshLiveUpdateProtection();
         };

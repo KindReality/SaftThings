@@ -133,6 +133,19 @@ public sealed partial class MainWindow : Forms.Form, IPointSurface, IBackgroundS
     private TopmostGuard? _guard;
     private bool _externalPlayerVisible;
 
+    private LiveFallbackWindow? _liveFallback;
+    internal bool LiveFallbackVisible => _liveFallback?.Visible == true;
+
+    internal void SetLiveFallback(bool visible)
+    {
+        if (visible)
+        {
+            _liveFallback ??= new();
+            _liveFallback.Present(Bounds, Handle);
+        }
+        else _liveFallback?.Hide();
+    }
+
     internal void SetExternalPlayerVisible(bool visible)
     {
         if (_externalPlayerVisible == visible) return;
@@ -1032,6 +1045,7 @@ public sealed partial class MainWindow : Forms.Form, IPointSurface, IBackgroundS
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern nint SetWindowLongPtr(nint hwnd, int index, nint value);
     protected override void Dispose(bool disposing)
     {
+        if (disposing) _liveFallback?.Dispose();
         if (disposing) { _nameClickTimer.Dispose(); _modifierPoll?.Dispose(); _modifierFraming?.Cancel("WindowDisposed"); }
         base.Dispose(disposing);
         if (disposing) _applicationIcon.Dispose();
