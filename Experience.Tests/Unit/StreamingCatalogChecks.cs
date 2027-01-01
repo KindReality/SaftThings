@@ -15,6 +15,10 @@ internal static class StreamingCatalogChecks
         }
         using (var decoder = new LibVLCSharp.Shared.LibVLC()) { }
         Console.WriteLine("PASS The packaged broadcast video decoder loads without contacting the tuner.");
+        var closedTv = new BroadcastTvPlayer.TvWindow();
+        closedTv.Dispose();
+        closedTv.Place(new System.Drawing.Rectangle(0, 0, 320, 180), 0);
+        Check(!closedTv.IsHandleCreated, "Refreshing a closed TV window does not recreate its handle or crash Experience.");
         var root = Path.Combine(Path.GetTempPath(), "StreamingCatalogChecks-" + Guid.NewGuid().ToString("N"));
         var deployment = Path.Combine(root, "Deployment");
         var local = Path.Combine(root, "AppData");
